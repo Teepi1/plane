@@ -7,6 +7,7 @@
 # don't reach the picture. CHROME names another Chrome or Chromium binary.
 # The window is see-through, so a picture shows whatever is behind it. BACKDROP=COLOR or
 # BACKDROP=IMAGE (ImageMagick) puts that behind instead, the way a wallpaper would be.
+# SHOT_LOG=FILE keeps what the app prints to stderr.
 set -eu
 out=$1
 shift
@@ -26,7 +27,7 @@ if command -v "$chrome" >/dev/null 2>&1; then
     sleep 1
 fi
 XDG_RUNTIME_DIR=$rt GDK_BACKEND=broadway BROADWAY_DISPLAY=:7 PLANE_SHOT=$out PLANE_SHOT_AFTER=${PLANE_SHOT_AFTER:-5} PLANE_SHOT_KEYS="$*" \
-    timeout 30 "$here/target/release/plane-gui" >/dev/null 2>&1 || true
+    timeout 30 "$here/target/release/plane-gui" >/dev/null 2>"${SHOT_LOG:-/dev/null}" || true
 [ -n "$cpid" ] && { kill $cpid 2>/dev/null; wait $cpid 2>/dev/null; } || true
 kill $bpid 2>/dev/null || true
 rm -rf "$rt" 2>/dev/null || true

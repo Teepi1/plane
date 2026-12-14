@@ -108,15 +108,90 @@ python3 - "$proj/11111111-1111-4111-8111-111111111111.jsonl" "$wt" "$(iso $((now
 import json, sys
 out, wt, t1, t2 = sys.argv[1:]
 plan = "# Plan: keep the reply box above the keyboard\n\n1. Reproduce it on a 360 px screen.\n2. Listen for `visualViewport` resizes and lift the reply box.\n3. Check it on a narrow phone screen.\n\nNothing else changes."
-use = lambda name, inp: {"type": "tool_use", "name": name, "input": inp}
+ids = iter(range(1, 100))
+def use(name, inp):
+    return {"type": "tool_use", "id": f"toolu_{next(ids):02d}", "name": name, "input": inp}
+def result(tool, text, error=False):
+    return {"type": "user", "timestamp": t2, "cwd": wt, "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": tool["id"], "is_error": error, "content": [{"type": "text", "text": text}]}]}}
+def said(text, t=t2):
+    return {"type": "assistant", "timestamp": t, "cwd": wt, "message": {"model": "claude-demo-model", "content": [{"type": "text", "text": text}]}}
+def does(*tools, t=t2):
+    return {"type": "assistant", "timestamp": t, "cwd": wt, "message": {"model": "claude-demo-model", "content": list(tools)}}
+exit_plan = use("ExitPlanMode", {"plan": plan})
+test1 = use("Bash", {"command": "npm test -- keyboard"})
+read = use("Read", {"file_path": wt + "/web/app.js"})
+edit = use("Edit", {"file_path": wt + "/web/app.js"})
+test2 = use("Bash", {"command": "npm test -- keyboard"})
+notes = use("Write", {"file_path": wt + "/NOTES.md"})
+page = use("Write", {"file_path": wt + "/keyboard-demo.html"})
 lines = [
     {"type": "user", "timestamp": t1, "cwd": wt, "version": "2.9.1", "permissionMode": "acceptEdits", "message": {"role": "user", "content": "The keyboard covers the reply box"}},
-    {"type": "assistant", "timestamp": t1, "cwd": wt, "message": {"model": "claude-demo-model", "content": [use("ExitPlanMode", {"plan": plan})]}},
-    {"type": "assistant", "timestamp": t2, "cwd": wt, "message": {"model": "claude-demo-model", "content": [use("Write", {"file_path": wt + "/NOTES.md"})]}},
-    {"type": "assistant", "timestamp": t2, "cwd": wt, "message": {"model": "claude-demo-model", "content": [use("Write", {"file_path": wt + "/keyboard-demo.html"})]}},
+    does(exit_plan, t=t1),
+    result(exit_plan, "User has approved your plan."),
+    {"type": "user", "timestamp": t1, "cwd": wt, "message": {"role": "user", "content": "Go ahead. Keep the fix small."}},
+    said("I'll reproduce it first, then make the smallest change that keeps the reply box in view.", t=t1),
+    does(test1, read),
+    result(test1, "FAIL keyboard.test.js\n  reply box stays visible\n    expected 412 to be less than 300", error=True),
+    result(read, "1\tconst box = document.querySelector('.reply');\n2\twindow.addEventListener('resize', place);"),
+    does(edit),
+    result(edit, "The file web/app.js has been updated."),
+    does(test2),
+    result(test2, "PASS keyboard.test.js\n  reply box stays visible (38 ms)\n\nTests: 1 passed, 1 total"),
+    does(notes),
+    result(notes, "File created successfully."),
+    does(page),
+    result(page, "File created successfully."),
+    said("""## Fixed: the reply box stays above the keyboard
+
+The page listened for **window** resizes, which phones don't send when the keyboard opens. It now follows `visualViewport` instead:
+
+```js
+visualViewport.addEventListener('resize', () => {
+  box.style.bottom = `${innerHeight - visualViewport.height}px`;
+});
+```
+
+- The test that failed now passes.
+- I wrote up what I found in `NOTES.md`, with a demo page in `keyboard-demo.html`.
+- Nothing else changed.
+
+| Screen | Before | After |
+|---|---|---|
+| 360 px | hidden | visible |
+| 412 px | hidden | visible |
+
+Next I'll check it on a narrow phone screen, as the plan says."""),
 ]
 open(out, "w").write("\n".join(json.dumps(l, separators=(",", ":")) for l in lines) + "\n")  # compact, as Claude Code writes
 PY
+
+# the session that's waiting on you: what it said before asking
+proj2=$h/.claude/projects/demo-web-app
+mkdir -p "$proj2"
+python3 - "$proj2/33333333-3333-4333-8333-333333333333.jsonl" "$h/code/web-app" "$(iso $((now - 400)))" <<'PY'
+import json, sys
+out, cwd, t = sys.argv[1:]
+lines = [
+    {"type": "user", "timestamp": t, "cwd": cwd, "message": {"role": "user", "content": "Write the release notes for v2.4 from the merged pull requests"}},
+    {"type": "assistant", "timestamp": t, "cwd": cwd, "message": {"content": [{"type": "text", "text": "I read the 12 pull requests merged since v2.3. I'll add a **2.4** section at the top of `CHANGELOG.md`."}]}},
+    {"type": "assistant", "timestamp": t, "cwd": cwd, "message": {"content": [{"type": "tool_use", "id": "toolu_e1", "name": "Edit", "input": {"file_path": cwd + "/CHANGELOG.md"}}]}},
+]
+open(out, "w").write("\n".join(json.dumps(l) for l in lines) + "\n")
+PY
+
+# what `claude attach` shows: a captured Claude screen (tests/screens). The keyboard session
+# is working; the release notes session asks to edit a file; the rest wait for you
+here=$(cd "$(dirname "$0")/.." && pwd)
+mkdir -p "$d/screens"
+python3 - "$here/tests/screens/idle.txt" "$d/screens/a1b2c3d4.txt" <<'PY'
+import sys
+lines = open(sys.argv[1]).read().split("\n")
+rule = max(i for i, l in enumerate(lines) if l.startswith("\u2500" * 12) and i < len(lines) - 4)
+lines.insert(rule - 1, "\u2736 Checking a narrow screen\u2026 (38s \u00b7 \u2191 1.2k tokens \u00b7 esc to interrupt)")
+open(sys.argv[2], "w").write("\n".join(lines))
+PY
+cp "$here/tests/screens/permission.txt" "$d/screens/c3d4e5f6.txt"
 
 # usage bars
 cat > "$h/.cache/plane/usage.json" <<EOF
@@ -134,12 +209,20 @@ cat > "$d/plugins.json" <<EOF
 ]
 EOF
 
-# the fake claude: only what the app asks of it
+# the fake claude: only what the app asks of it. `attach ID` shows the session's screen and
+# keeps what's typed into it in DIR/typed-ID (raw, so Enter shows as \r)
 cat > "$d/bin/claude" <<EOF
 #!/bin/sh
 case "\$*" in
     "agents --json --all") cat "$d/agents.json" ;;
     "plugin list --json") cat "$d/plugins.json" ;;
+    "attach "*)
+        id=\$2
+        screen="$d/screens/\$id.txt"
+        [ -f "\$screen" ] || screen="$here/tests/screens/idle.txt"
+        cat "\$screen"
+        stty raw -echo 2>/dev/null
+        exec cat > "$d/typed-\$id" ;;
     *) echo "demo claude: \$*" >&2; exit 1 ;;
 esac
 EOF

@@ -6,10 +6,12 @@
 //! which can record writes instead of making them.
 
 pub mod actions;
+pub mod chat;
 pub mod control;
 pub mod files;
 pub mod folders;
 pub mod hypr;
+pub mod prompt;
 pub mod ledger;
 pub mod repo;
 pub mod tasks;

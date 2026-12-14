@@ -140,6 +140,37 @@ To act on a row:
 - Right-click any row for everything you can do with it.
 - Use **+ New session** to start a session.
 
+### A session's chat
+
+A session opens in its tab as a conversation, as in the Claude desktop app. It's one block
+of text: scroll it, select across messages and copy (Ctrl+C or right-click).
+- **Your messages** are tinted. **Claude's** are rendered markdown: headings, lists, code,
+  tables and links.
+- **Tool runs** fold into one line ("Ran 2 commands · edited 1 file", in red when one
+  failed). Click it for each command or file and the start of its output.
+- **Links and file names** in Claude's text open on a click, as they do in the terminal.
+- **Plans** show where Claude proposed them.
+
+Below the conversation:
+- **The reply box.** Enter sends, Shift+Enter starts a new line. Your message shows as
+  *sending…* until it reaches the transcript. Typing while you read goes to the box, and
+  Ctrl+V in the sidebar pastes there.
+- **While Claude works,** what it's doing shows above the box, with **Stop** (Esc in the
+  session).
+- **When Claude asks something,** a card takes the box's place: the question, any command
+  or file it's about, and its options as buttons. Click one or press its number. Esc
+  cancels when the question allows it. An option for your own answer opens a box for it.
+
+**Terminal** (or Ctrl+`) shows the session's terminal itself, and **Chat** (or Ctrl+`)
+comes back. The choice is remembered for the next session you open. Ctrl + / Ctrl − /
+Ctrl 0 size the chat's text.
+
+The terminal stays in the tab under the chat, at full size, running `claude attach`. The
+chat reads messages from the session's transcript (`~/.claude/projects/`), reads questions
+off the terminal's screen, and types your replies and choices into it. So they're always
+the same session, and a menu answered in one is answered in the other. The phone reads
+sessions the same way.
+
 ### Handoffs
 
 The **Handoffs** view lists the queue as a tree, as in the kitty sidebar: each project,
@@ -235,7 +266,8 @@ overwrites your unsaved text:
 ### Keys
 
 Keys apply only while the sidebar has focus, so a terminal never loses a key to the app.
-`?` shows them all in the app. The main ones:
+`?` shows them all in the app. In a session's chat, Enter sends and Ctrl+` switches to its
+terminal (see [A session's chat](#a-sessions-chat)). The sidebar's main keys:
 
 | Key | Does |
 |---|---|
@@ -255,7 +287,7 @@ Keys apply only while the sidebar has focus, so a terminal never loses a key to 
 
 | Path | What it is |
 |---|---|
-| `~/.config/plane/app.json` | Folded sections, projects and Files groups, and the panel's view, width and zoom. Written only when you change one. |
+| `~/.config/plane/app.json` | Folded sections, projects and Files groups, the panel's view, width and zoom, the chat's text size, and whether sessions open as chat or terminal. Written only when you change one. |
 | `~/.config/plane/theme.css` | Colors as `@define-color` lines, watched for changes. Optional: built-in colors are used without it. The author's machine fills it from a Noctalia template. |
 | `$XDG_RUNTIME_DIR/plane-next-*` | The control socket, the editor's color scheme and the status icons, written at start. |
 
@@ -269,8 +301,8 @@ in a throwaway runtime folder, so the app on your screen is never touched:
 
 | Script | Checks |
 |---|---|
-| `tools/shot.sh OUT.png [KEYS…]` | Saves a picture; keys drive it (see `shot.rs` and the `shot::arm` call in `app.rs`). `handoffs` and `plugins` switch views; `panel:tasks` (or `changes`, `preview`, `plan`, `environment`, `pop`, `off`) drives the panel, and `panel:open=PATH` previews a file (`_` for a space). With WebKit, give it time: `PLANE_SHOT_AFTER=8`. The window is see-through: `BACKDROP=COLOR` or `BACKDROP=IMAGE` puts a wallpaper behind it (ImageMagick). `CHROME` names the browser. |
-| `tools/demo_home.sh DIR` | Builds a made-up home to picture: projects, sessions in every state, handoffs, plugins. Run the app with `HOME=DIR/home PATH=DIR/bin:$PATH`. |
+| `tools/shot.sh OUT.png [KEYS…]` | Saves a picture; keys drive it (see `shot.rs` and the `shot::arm` call in `app.rs`). `handoffs` and `plugins` switch views; `panel:tasks` (or `changes`, `preview`, `plan`, `environment`, `pop`, `off`) drives the panel, and `panel:open=PATH` previews a file (`_` for a space). In a session tab, `chat:term` switches to the terminal, `chat:say=TEXT` sends a message, `chat:pick=N` picks option N and `chat:tools` opens the last tool line. With WebKit, give it time: `PLANE_SHOT_AFTER=8`. The window is see-through: `BACKDROP=COLOR` or `BACKDROP=IMAGE` puts a wallpaper behind it (ImageMagick). `CHROME` names the browser. |
+| `tools/demo_home.sh DIR` | Builds a made-up home to picture: projects, sessions in every state, handoffs, plugins. Its `claude attach` shows a captured screen (one session working, one asking to edit a file) and keeps what's typed into `DIR/typed-ID`. Run the app with `HOME=DIR/home PATH=DIR/bin:$PATH`. |
 | `tools/editor_check.sh DIR` | Outside edits, conflicts, refused saves. |
 | `tools/files_ops_check.sh DIR` | New, rename, trash, the live tree, find a file. |
 | `tools/click_check.sh DIR` | A real mouse click on a path in a session tab (headless Chrome). |
@@ -282,7 +314,5 @@ To picture an animation part-way through, set `GTK_SLOWDOWN=8`.
 
 ## Not done yet
 
-- A chat view of a session, scrollable and easy to copy from, with the terminal a click
-  away.
 - Switching over from the kitty version (hooks, status line, `plane` command, notifications).
 - Plain shell tabs and split panes.
