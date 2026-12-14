@@ -1,0 +1,10 @@
+[Unit]
+Description=Plane: compare the Rust port with the Python version (read-only)
+
+[Service]
+Type=oneshot
+# Edit the path to your checkout of plane.
+ExecStart=/usr/bin/python3 -I /path/to/plane/tools/shadow.py --quiet
+Nice=15
+IOSchedulingClass=idle
+TimeoutStartSec=120
