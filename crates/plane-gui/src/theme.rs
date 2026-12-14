@@ -122,7 +122,6 @@ list.sessions row .where { color: @plane_dim; font-size: 0.85em; }
 .panel-level block.empty { background: alpha(@plane_dim, 0.25); }
 list.panel-list { background: transparent; }
 list.panel-list row { padding: 5px 4px; border-radius: 6px; color: @plane_fg; }
-paned.panel-split > separator { min-height: 1px; padding: 0; border: none; box-shadow: none; background: @plane_outline; background-image: none; margin: 0; }
 list.panel-list row:hover { background: alpha(@plane_fg, 0.06); }
 list.panel-list row:selected { background: alpha(@plane_accent, 0.16); color: @plane_fg; }
 .task-glyph { font-weight: bold; min-width: 14px; }
@@ -190,7 +189,9 @@ list.sessions row.pressed, .files-page listview > row.pressed, .files-page row .
 .page .error { color: @plane_bad; }
 .keys .key { font-weight: bold; }
 .keys .heading { color: @plane_accent; font-weight: bold; font-size: 0.85em; letter-spacing: 1px; padding-top: 8px; }
-paned > separator { background: @plane_outline; background-image: none; min-width: 1px; margin: 0; }
+/* 1px lines: without padding and border set, the default theme draws a 9px band (GTK still
+   gives a non-wide handle a few pixels each side to grab) */
+paned > separator { background: @plane_outline; background-image: none; min-width: 1px; min-height: 1px; padding: 0; border: none; box-shadow: none; margin: 0; }
 notebook > header { background: alpha(@term_bg, 0.8); border: none; box-shadow: none; }
 notebook > header tabs > tab { background: transparent; color: @plane_dim; padding: 4px 6px 4px 12px; min-height: 22px; border: none; }
 notebook > header tabs > tab:checked { background: alpha(@term_0, 0.9); color: @plane_fg; box-shadow: inset 0 -2px @plane_accent; }
