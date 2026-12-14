@@ -203,6 +203,44 @@ vte-terminal { padding: 25px; }
 .empty .big { font-size: 1.15em; color: @plane_fg; }
 textview.prompt, textview.prompt text { background: alpha(@term_bg, 0.8); color: @plane_fg; }
 textview.prompt { padding: 25px; font-family: monospace; }
+/* a session as a conversation (app/chat.rs), over its terminal */
+.chat { background: alpha(@term_bg, 0.8); color: @plane_fg; }
+scrolledwindow.chat-scroll { background: transparent; }
+textview.chat-text, textview.chat-text text { background: transparent; color: @plane_fg; }
+textview.chat-text text selection, textview.composer-text text selection { background: @term_sel_bg; color: @term_sel_fg; }
+.chat-bottom { padding: 2px 0 14px 0; }
+.chat-status-row { padding: 2px 8px 4px 8px; }
+.chat-status { color: @plane_dim; }
+.composer { background: @term_0; border: 1px solid @plane_outline; border-radius: 12px; padding: 8px 8px 6px 12px; }
+.composer.focused { border-color: alpha(@plane_accent, 0.8); }
+textview.composer-text, textview.composer-text text { background: transparent; color: @plane_fg; }
+.composer-placeholder { color: @plane_dim; }
+.chat-bottom button { min-height: 26px; padding: 0 12px; border-radius: 8px; box-shadow: none; background-image: none; text-shadow: none; outline: none; }
+.chat-bottom button.chat-tool { background: transparent; color: @plane_dim; border: 1px solid @plane_outline; }
+.chat-bottom button.chat-tool:hover { color: @plane_fg; background: mix(@term_0, @plane_fg, 0.08); }
+.chat-bottom button.chat-send { background: @plane_primary; color: @plane_on_primary; border: 1px solid @plane_primary; font-weight: bold; }
+.chat-bottom button.chat-send:hover { background: mix(@plane_primary, white, 0.12); }
+.chat-bottom button.chat-send:disabled { background: alpha(@plane_dim, 0.2); color: @plane_dim; border-color: transparent; }
+.chat-bottom button.chat-stop { background: transparent; color: @plane_bad; border: 1px solid alpha(@plane_bad, 0.6); }
+.chat-bottom button.chat-stop:hover { background: alpha(@plane_bad, 0.12); }
+.ask-card { background: mix(@term_0, @plane_warn, 0.05); border: 1px solid alpha(@plane_warn, 0.55); border-radius: 12px; }
+.ask-body { padding: 10px 12px 8px 12px; }
+.ask-title { color: @plane_warn; font-weight: bold; font-size: 0.85em; letter-spacing: 1px; }
+.ask-text { color: @plane_fg; }
+.ask-question { font-weight: bold; }
+.ask-code { font-family: monospace; font-size: 0.9em; background: alpha(@term_bg, 0.7); color: @term_7; padding: 6px 8px; border-radius: 6px; }
+.ask-options { margin-top: 4px; }
+.ask-options button.ask-option { background: @term_0; color: @plane_fg; border: 1px solid @plane_outline; border-radius: 8px; padding: 6px 10px; min-height: 0; }
+.ask-options button.ask-option:hover, .ask-options button.ask-option:focus-visible { border-color: @plane_accent; background: mix(@term_0, @plane_fg, 0.06); }
+.ask-options button.ask-option.selected { border-color: alpha(@plane_accent, 0.6); }
+.ask-num { color: @plane_dim; font-family: monospace; font-weight: bold; min-width: 14px; }
+.ask-label { font-weight: bold; }
+.ask-desc { color: @plane_dim; font-size: 0.9em; }
+.ask-hint { color: @plane_dim; font-size: 0.85em; }
+.ask-card entry { background: @term_0; color: @plane_fg; border: 1px solid @plane_outline; }
+.ask-card entry:focus-within { border-color: @plane_accent; }
+button.float-btn { background: @term_0; color: @plane_fg; border: 1px solid @plane_outline; border-radius: 8px; padding: 2px 12px; min-height: 24px; box-shadow: 0 2px 6px alpha(black, 0.4); background-image: none; }
+button.float-btn:hover { border-color: @plane_accent; }
 popover.menu contents { background: @plane_bg_alt; color: @plane_fg; }
 .file { background: alpha(@term_bg, 0.8); color: @plane_fg; }
 .file .bar { padding: 3px 8px 3px 14px; border-bottom: 1px solid @plane_outline; min-height: 28px; }

@@ -28,6 +28,7 @@ use crate::{icons, term, theme};
 use plane_core::files;
 use plane_core::folders::{self, Node};
 
+mod chat;
 mod groups;
 mod nav;
 mod panel;
@@ -197,6 +198,8 @@ struct Tab {
     closing: Cell<bool>,
     /// Its terminal runs `claude attach`, which takes the mouse wheel (see term.rs).
     wheel_to_app: Rc<Cell<bool>>,
+    /// A session's conversation, over its terminal (see chat.rs).
+    chat: RefCell<Option<Rc<chat::ChatView>>>,
 }
 
 enum Step {
@@ -837,6 +840,10 @@ impl App {
                     "popover" => app.fp_folder.popup(),
                     _ => {}
                 }
+            } else if let Some(cmd) = name.strip_prefix("chat:") {
+                if let Some(c) = app.current_tab().and_then(|t| t.chat.borrow().clone()) {
+                    c.shot(cmd);
+                }
             } else if let Some(cmd) = name.strip_prefix("term:") {
                 // a tab running CMD (words split on `,`) in the folder Files shows, as a session tab
                 let cwd = app.fp_origin.borrow().as_ref().map(|o| o.root.to_string_lossy().into_owned()).unwrap_or_else(|| app.home.clone());
@@ -1224,6 +1231,9 @@ impl App {
         for tab in self.tabs.borrow().iter() {
             if let Some(t) = &tab.term {
                 term::apply_colors(t, &colors);
+            }
+            if let Some(c) = tab.chat.borrow().as_ref() {
+                c.paint(&colors);
             }
             if let Some(ed) = tab.editor.borrow().as_ref() {
                 ed.set_scheme(&colors);
@@ -2347,7 +2357,12 @@ impl App {
     }
 
     fn forward_paste(self: &Rc<Self>) {
-        let term = self.current_tab().filter(|t| matches!(*t.kind.borrow(), TabKind::Session(_) | TabKind::Starting(_))).and_then(|t| t.term.clone());
+        let tab = self.current_tab().filter(|t| matches!(*t.kind.borrow(), TabKind::Session(_) | TabKind::Starting(_)));
+        if let Some(chat) = tab.as_ref().and_then(|t| t.chat.borrow().clone()).filter(|c| !c.is_terminal()) {
+            chat.paste();
+            return;
+        }
+        let term = tab.and_then(|t| t.term.clone());
         match term {
             Some(t) => {
                 t.paste_clipboard();
@@ -2579,6 +2594,7 @@ impl App {
                 }
             });
         }
+        self.attach_chat(&tab, id, cwd);
         self.store.poke();
     }
 
@@ -2606,7 +2622,10 @@ impl App {
         });
         let wheel = Rc::new(Cell::new(matches!(kind, TabKind::Session(_))));
         let t = term::new_terminal(&self.colors.borrow(), self.scale.clone(), open, wheel.clone());
-        let tab = self.add_tab(kind, title, t.clone().upcast(), Some(t.clone()), wheel);
+        // the terminal keeps the whole page (Claude draws at its size); a chat goes over it
+        let page = gtk::Overlay::new();
+        page.set_child(Some(&t));
+        let tab = self.add_tab(kind, title, page.upcast(), Some(t.clone()), wheel);
         *slot.borrow_mut() = Rc::downgrade(&tab);
         *tab.origin.borrow_mut() = Some(Origin { root: PathBuf::from(cwd), session: None, name: title.to_owned() });
         let weak = Rc::downgrade(self);
@@ -2660,6 +2679,7 @@ impl App {
             shown_at: Cell::new(now()),
             closing: Cell::new(false),
             wheel_to_app,
+            chat: RefCell::new(None),
         });
         let weak = Rc::downgrade(self);
         let w_tab = Rc::downgrade(&tab);
@@ -2700,10 +2720,16 @@ impl App {
         tab.shown_at.set(now());
         let page = tab.page.clone();
         let ed = tab.editor.borrow().clone();
+        let chat = tab.chat.borrow().clone();
+        let term = tab.term.clone();
         // after GTK has shown the page, or the focus lands nowhere
-        glib::idle_add_local_once(move || match ed {
-            Some(ed) => ed.focus(),
-            None => {
+        glib::idle_add_local_once(move || match (ed, chat, term) {
+            (Some(ed), _, _) => ed.focus(),
+            (_, Some(chat), _) => chat.focus(),
+            (_, _, Some(t)) => {
+                t.grab_focus();
+            }
+            _ => {
                 page.grab_focus();
             }
         });
@@ -2834,9 +2860,10 @@ impl App {
                         actions::handoff_started(&app.env, &mut fs, done, &id);
                     }
                     *tab.kind.borrow_mut() = TabKind::Session(id.clone());
-                    let argv = vec![claude.clone(), "attach".into(), id];
+                    let argv = vec![claude.clone(), "attach".into(), id.clone()];
                     term::spawn(term, &argv, &cwd_s, |_| {});
                     tab.wheel_to_app.set(true);
+                    app.attach_chat(&tab, &id, &cwd_s);
                     app.mark_shown();
                 }
                 None => {
@@ -4946,6 +4973,11 @@ fn help_page() -> (gtk::Widget, gtk::Widget) {
         ("q", "quit (sessions go on)"),
         ("#", "TABS"),
         ("× on a tab", "hide it; the session keeps running"),
+        ("#", "A SESSION'S CHAT"),
+        ("Enter", "send · Shift+Enter: new line"),
+        ("Ctrl+`", "chat ⇄ the session's terminal"),
+        ("1–9  Esc", "answer Claude's question · cancel it"),
+        ("Ctrl + −  0", "text size"),
         ("#", "FILES"),
         ("click a path", "open it in a tab"),
         ("f / Files", "the picked session's files and folder"),
