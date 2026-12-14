@@ -236,7 +236,7 @@ pub fn save(path: &Path, text: &str, expect: Option<Option<&Stamp>>) -> Result<S
 
 // ---------------------------------------------------------------- git
 
-fn git(dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
     let out = Command::new("git").arg("-C").arg(dir).args(args).output().ok()?;
     out.status.success().then_some(out.stdout)
 }
@@ -309,6 +309,27 @@ pub fn git_changes(dir: &Path) -> Option<Vec<Change>> {
         changes.push(Change { path: root.join(file), word });
     }
     Some(changes)
+}
+
+/// Lines added and removed in each file since the last commit (`git diff --numstat HEAD`),
+/// keyed by full path. Binary files count 0 and 0; files git doesn't track aren't in it.
+pub fn numstat(root: &Path) -> std::collections::HashMap<PathBuf, (u32, u32)> {
+    let mut map = std::collections::HashMap::new();
+    let Some(out) = git(root, &["diff", "--numstat", "-z", "HEAD"]) else { return map };
+    let mut items = out.split(|b| *b == 0).map(|s| String::from_utf8_lossy(s).into_owned());
+    while let Some(entry) = items.next() {
+        let mut parts = entry.splitn(3, '\t');
+        let (Some(a), Some(r), Some(path)) = (parts.next(), parts.next(), parts.next()) else { continue };
+        // a rename: "A\tR\t" then the old name and the new one
+        let path = if path.is_empty() {
+            items.next();
+            items.next().unwrap_or_default()
+        } else {
+            path.to_owned()
+        };
+        map.insert(root.join(path), (a.parse().unwrap_or(0), r.parse().unwrap_or(0)));
+    }
+    map
 }
 
 /// Paths under `root` that git ignores, folders as a whole (`target/`).
@@ -521,7 +542,15 @@ fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
 /// The folder a transcript's latest entry was in (a session that entered a worktree works
 /// there now). Reads only the end of the file.
 pub fn last_cwd(transcript: &Path) -> Option<String> {
+    last_string(transcript, "cwd", |_| true)
+}
+
+/// The latest `"key":"value"` in a transcript whose value `accept` takes (the model, say,
+/// skipping `<synthetic>`). Reads only the end of the file, more of it until one is found.
+pub fn last_string(transcript: &Path, key: &str, accept: impl Fn(&str) -> bool) -> Option<String> {
     use std::io::Seek;
+    let needle = format!("\"{key}\":\"");
+    let needle = needle.as_bytes();
     let mut f = std::fs::File::open(transcript).ok()?;
     let len = f.metadata().ok()?.len();
     let mut want = 256 * 1024u64;
@@ -530,16 +559,65 @@ pub fn last_cwd(transcript: &Path) -> Option<String> {
         f.seek(std::io::SeekFrom::Start(start)).ok()?;
         let mut buf = vec![];
         f.read_to_end(&mut buf).ok()?;
-        if let Some(i) = find(&buf, b"\"cwd\":\"") {
-            let rest = &buf[i + 7..];
-            let j = rest.iter().position(|b| *b == b'"')?;
-            return Some(String::from_utf8_lossy(&rest[..j]).into_owned());
+        let mut hay = &buf[..];
+        while let Some(i) = find(hay, needle) {
+            let rest = &hay[i + needle.len()..];
+            if let Some(j) = rest.iter().position(|b| *b == b'"') {
+                let value = String::from_utf8_lossy(&rest[..j]).into_owned();
+                if accept(&value) {
+                    return Some(value);
+                }
+            }
+            hay = &hay[..i];
         }
         if start == 0 || want >= 8 * 1024 * 1024 {
             return None;
         }
         want *= 4;
     }
+}
+
+/// The last whole line of a transcript that holds `needle`. Reads from the end.
+pub fn last_line_with(transcript: &Path, needle: &str) -> Option<String> {
+    use std::io::Seek;
+    let needle = needle.as_bytes();
+    let mut f = std::fs::File::open(transcript).ok()?;
+    let len = f.metadata().ok()?.len();
+    let mut want = 512 * 1024u64;
+    loop {
+        let start = len.saturating_sub(want);
+        f.seek(std::io::SeekFrom::Start(start)).ok()?;
+        let mut buf = vec![];
+        f.read_to_end(&mut buf).ok()?;
+        if let Some(i) = find(&buf, needle) {
+            let from = buf[..i].iter().rposition(|b| *b == b'\n').map(|j| j + 1);
+            // the line starts before what was read: read more, unless this is the file's start
+            if from.is_some() || start == 0 {
+                let from = from.unwrap_or(0);
+                let to = buf[i..].iter().position(|b| *b == b'\n').map(|j| i + j).unwrap_or(buf.len());
+                return Some(String::from_utf8_lossy(&buf[from..to]).into_owned());
+            }
+        }
+        if start == 0 || want >= 64 * 1024 * 1024 {
+            return None;
+        }
+        want *= 4;
+    }
+}
+
+/// The latest plan a session put to you in plan mode (its ExitPlanMode call), and when.
+pub fn last_plan(transcript: &Path) -> Option<(String, f64)> {
+    let line = last_line_with(transcript, "\"name\":\"ExitPlanMode\"")?;
+    let v: Value = serde_json::from_str(&line).ok()?;
+    let ts = v.get("timestamp").and_then(Value::as_str).and_then(iso_secs).unwrap_or(0.0);
+    let content = v.pointer("/message/content")?.as_array()?;
+    let input = content.iter().rev().find(|c| c.get("name").and_then(Value::as_str) == Some("ExitPlanMode"))?.get("input")?;
+    if let Some(plan) = input.get("plan").and_then(Value::as_str).filter(|p| !p.trim().is_empty()) {
+        return Some((plan.to_owned(), ts));
+    }
+    // a plan kept in a file of its own
+    let file = ["planFilePath", "filePath", "plan_file"].iter().find_map(|k| input.get(*k).and_then(Value::as_str))?;
+    Some((std::fs::read_to_string(file).ok()?, ts))
 }
 
 /// A session's transcripts: the main one and its agents', newest folder first.
@@ -856,6 +934,36 @@ mod tests {
     fn iso() {
         assert_eq!(iso_secs("1970-01-01T00:00:00Z"), Some(0.0));
         assert_eq!(iso_secs("2026-11-11T05:28:51.5Z"), Some(1794374931.5));
+    }
+
+    #[test]
+    fn last_plan_reads_the_latest() {
+        let dir = std::env::temp_dir().join(format!("plane-plan-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let t = dir.join("t.jsonl");
+        let call = |plan: &str, ts: &str| serde_json::json!({"timestamp": ts, "message": {"content": [{"type": "tool_use", "name": "ExitPlanMode", "input": {"plan": plan}}]}}).to_string();
+        let lines = [call("# Old", "2026-01-01T00:00:00Z"), r#"{"type":"user"}"#.to_owned(), call("# New\n\n1. do it", "2026-01-02T00:00:00Z"), r#"{"type":"assistant"}"#.to_owned()];
+        std::fs::write(&t, lines.join("\n")).unwrap();
+        let (plan, ts) = last_plan(&t).unwrap();
+        assert!(plan.starts_with("# New"));
+        assert!(ts > 1.7e9);
+        std::fs::write(&t, r#"{"type":"user"}"#).unwrap();
+        assert!(last_plan(&t).is_none());
+    }
+
+    #[test]
+    fn last_string_skips_what_it_doesnt_accept() {
+        let dir = std::env::temp_dir().join(format!("plane-last-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let t = dir.join("t.jsonl");
+        let lines = [
+            r#"{"type":"assistant","message":{"model":"claude-a"},"cwd":"/one"}"#,
+            r#"{"type":"assistant","message":{"model":"<synthetic>"},"cwd":"/two"}"#,
+        ];
+        std::fs::write(&t, lines.join("\n")).unwrap();
+        assert_eq!(last_cwd(&t).as_deref(), Some("/two"));
+        assert_eq!(last_string(&t, "model", |m| !m.starts_with('<')).as_deref(), Some("claude-a"));
+        assert_eq!(last_string(&t, "version", |_| true), None);
     }
 
     #[test]
