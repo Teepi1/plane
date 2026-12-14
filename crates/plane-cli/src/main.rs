@@ -1,4 +1,4 @@
-//! `plane-next`: the Rust `plane` command, running beside the Python version until the switch.
+//! `plane-next`: the Rust side of the `plane` command. `plane open` runs `plane-next open` once it's built.
 //!
 //!   plane-next snapshot [--agents FILE] [--now SECONDS] [--home DIR]
 //!       What Plane would show right now, and the file writes it would have made (it makes

@@ -6,5 +6,6 @@ description = "Plane's session logic, with no GUI: shared by the plane command, 
 license = "MIT"
 
 [dependencies]
+libc = "0.2"
 serde_json = { version = "1", features = ["preserve_order"] }
 similar = "3"

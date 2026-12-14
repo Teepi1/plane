@@ -34,6 +34,7 @@ mod nav;
 mod panel;
 mod plugins;
 mod preview;
+mod scm;
 
 use nav::View;
 
@@ -55,10 +56,11 @@ enum Section {
     Windows,
     Handoffs,
     Plugins,
+    Source,
 }
 
 impl Section {
-    const ALL: [Section; 6] = [Section::Lost, Section::Sessions, Section::Paused, Section::Windows, Section::Handoffs, Section::Plugins];
+    const ALL: [Section; 7] = [Section::Lost, Section::Sessions, Section::Paused, Section::Windows, Section::Handoffs, Section::Plugins, Section::Source];
 
     fn title(self) -> &'static str {
         match self {
@@ -68,6 +70,7 @@ impl Section {
             Section::Windows => "In other windows",
             Section::Handoffs => "Handoffs",
             Section::Plugins => "Plugins",
+            Section::Source => "Source control",
         }
     }
     /// The short dim words beside the title: what the rows in it are.
@@ -79,6 +82,7 @@ impl Section {
             Section::Windows => "click to go there",
             Section::Handoffs => "waiting to start",
             Section::Plugins => "installed",
+            Section::Source => "push and pull",
         }
     }
     /// Its name in `app.json`'s "collapsed" list (Sessions keeps its old name there).
@@ -136,6 +140,8 @@ enum Kind {
     Repo,
     /// An installed Claude Code plugin (the Plugins view).
     Plugin,
+    /// A git project in the Source control view: its branch against GitHub.
+    Git,
     Note,
 }
 
@@ -242,6 +248,12 @@ pub struct App {
     plugins_loading: Cell<bool>,
     /// The project (git repository) of each session folder seen.
     repo_cache: RefCell<HashMap<String, String>>,
+    /// Source control: each project's branch against GitHub.
+    scm: scm::Scm,
+    /// Desktop notifications (none in the off-screen pictures).
+    notifier: std::cell::OnceCell<Rc<crate::notify::Notifier>>,
+    /// What the last refresh showed, to notice what changed since.
+    seen: RefCell<Option<plane_core::notice::Seen>>,
     /// The selection fell on a heading only because nothing else was listed yet.
     auto_head: Cell<bool>,
     help: gtk::Widget,
@@ -698,6 +710,9 @@ impl App {
             plugins: RefCell::new(None),
             plugins_loading: Cell::new(false),
             repo_cache: RefCell::new(HashMap::new()),
+            scm: scm::Scm::default(),
+            notifier: std::cell::OnceCell::new(),
+            seen: RefCell::new(None),
             auto_head: Cell::new(false),
             help,
             collapsed: RefCell::new(load_collapsed()),
@@ -778,6 +793,15 @@ impl App {
             commands,
         });
         app.wire(&confirm_no);
+        if std::env::var_os("PLANE_SHOT").is_none() {
+            let weak = Rc::downgrade(&app);
+            let notes = app.env.cache.join("notes.json");
+            let _ = app.notifier.set(crate::notify::Notifier::new(notes, move |sid| {
+                if let Some(app) = weak.upgrade() {
+                    app.open_from_note(sid);
+                }
+            }));
+        }
         app.load_plugins(false); // for the nav's count; the view reads the same list
         app.sync();
         app.window.present();
@@ -817,6 +841,8 @@ impl App {
                 app.nav.handoffs.button.set_active(true);
             } else if name == "plugins" {
                 app.nav.plugins.button.set_active(true);
+            } else if name == "source" {
+                app.nav.source.button.set_active(true);
             } else if let Some(what) = name.strip_prefix("panel:") {
                 app.panel_shot(what);
             } else if let Some(text) = name.strip_prefix("find:") {
@@ -983,8 +1009,8 @@ impl App {
             }
         });
 
-        // the nav: Sessions, Handoffs and Plugins are views of the list; Files is its own page
-        for v in [View::Sessions, View::Handoffs, View::Plugins] {
+        // the nav: Sessions, Handoffs, Source control and Plugins are views of the list; Files is its own page
+        for v in [View::Sessions, View::Handoffs, View::Source, View::Plugins] {
             let weak = Rc::downgrade(self);
             self.view_button(v).connect_toggled(move |b| {
                 if let Some(app) = weak.upgrade() {
@@ -1244,6 +1270,7 @@ impl App {
     fn tick(self: &Rc<Self>) {
         // nobody looking (hidden, or another window has focus, as when minimized): the store slows its backstop; looking again refreshes at once
         self.store.set_seen(self.window.is_visible() && self.window.is_active());
+        self.scm_tick();
         if let Some(fresh) = self.store.take() {
             {
                 let mut snap = self.snap.borrow_mut();
@@ -1253,6 +1280,7 @@ impl App {
                     snap.error = fresh.error; // keep the last good list, say what failed
                 }
             }
+            self.notify_changes();
             self.sync();
         }
         let cmds: Vec<(String, UnixStream)> = std::mem::take(&mut *self.commands.lock().unwrap());
@@ -1268,14 +1296,22 @@ impl App {
         }
     }
 
-    /// A command from `plane-next open` / `plane-next focus` (Super+arrows).
+    /// A command from `plane open` / `plane focus` (Super+arrows), or `plane-next` itself.
     fn command(self: &Rc<Self>, cmd: &str) -> &'static str {
         let focus = gtk::prelude::GtkWindowExt::focus(&self.window);
         let in_sidebar = focus.as_ref().is_some_and(|w| w.is_ancestor(&self.sidebar) || w == self.sidebar.upcast_ref::<gtk::Widget>());
         match cmd {
+            // a kitty window asks before sending its own (an older build answers "edge")
+            "notifies" => {
+                if self.notifier.get().is_some() {
+                    "yes"
+                } else {
+                    "no"
+                }
+            }
             "raise" => {
                 self.window.present();
-                std::thread::spawn(|| hypr::focus("class:^(plane-next)$"));
+                std::thread::spawn(|| hypr::focus(&format!("class:^({})$", crate::CLASS)));
                 "ok"
             }
             // `plane-next edit PATH[:LINE]`, from a file manager or a terminal elsewhere
@@ -1284,7 +1320,7 @@ impl App {
                 let line = parts.next().and_then(|l| l.parse::<u32>().ok()).filter(|l| *l > 0);
                 if let Some(path) = parts.next().filter(|p| !p.is_empty()) {
                     self.window.present();
-                    std::thread::spawn(|| hypr::focus("class:^(plane-next)$"));
+                    std::thread::spawn(|| hypr::focus(&format!("class:^({})$", crate::CLASS)));
                     self.open_file(Path::new(path), line, None, None);
                 }
                 "ok"
@@ -1322,6 +1358,9 @@ impl App {
         let view = self.view.get();
         if view == View::Plugins {
             return self.plugin_items();
+        }
+        if view == View::Source {
+            return self.scm_items();
         }
         let (lost, mine, standby, paused, windows, handoffs) = self.snap_lists();
         let loaded = self.snap.borrow().loaded;
@@ -1459,6 +1498,10 @@ impl App {
             }
             Kind::Plugin if truthy(pget(o, "enabled")) => ("●".into(), "ok", sval(o, "name").to_owned(), "enabled".into(), "ok", ""),
             Kind::Plugin => ("○".into(), "dim", sval(o, "name").to_owned(), "disabled".into(), "dim", "dim"),
+            Kind::Git => {
+                let (icon, tone, name, state, stone) = scm::look(o);
+                (icon, tone, name, state, stone, "")
+            }
             Kind::Handoff if truthy(pget(o, "ready")) => ("svg:ready".into(), "accent", sval(o, "title").to_owned(), "ready to start".into(), "accent", ""),
             Kind::Handoff => ("svg:waiting".into(), "warn", sval(o, "title").to_owned(), "not ready".into(), "warn", "dim"),
             Kind::Note => (String::new(), "dim", o.as_str().unwrap_or("").to_owned(), String::new(), "dim", "dim"),
@@ -1571,8 +1614,9 @@ impl App {
         let caption = self.row_caption(item);
         r.caption.set_text(&caption);
         r.caption.set_visible(!caption.is_empty());
-        // the state in words: the icon's tooltip, the row's tooltip and the details panel
-        r.state.set_visible(false);
+        // the state in words: the icon's tooltip, the row's tooltip and the details panel (a
+        // project in Source control shows it too: its branch and ↓ ↑ are the point of the row)
+        r.state.set_visible(item.kind == Kind::Git);
         r.glyph.set_tooltip_text((!state.is_empty()).then_some(state.as_str()));
         r.name.set_tooltip_text(Some(&if state.is_empty() { name.clone() } else { format!("{name} · {state}") }));
         let shown = item.kind == Kind::Session && shown_id.is_some_and(|id| py_str(pget(&item.obj, "id")) == id);
@@ -2070,6 +2114,7 @@ impl App {
                 out.push((format!("Click or Enter to {verb} it. n starts a session in it."), "", 3));
             }
             Kind::Plugin => out.extend(self.plugin_details(o)),
+            Kind::Git => out.extend(scm::details(o, home)),
             Kind::Handoff => {
                 let src = pget(o, "source");
                 let state = if src.is_null() { "has ended" } else if pget(src, "status") == "busy" { "is still writing it" } else { "is done" };
@@ -2120,6 +2165,7 @@ impl App {
             Some((Kind::Repo, _)) => "←→ close/open  n new here  ? keys",
             Some((Kind::Plugin, o)) if truthy(pget(o, "enabled")) => "e disable  f files  r reread  ? keys",
             Some((Kind::Plugin, _)) => "e enable  f files  r reread  ? keys",
+            Some((Kind::Git, o)) => scm::hint(o),
             Some((Kind::Lost, _)) => "x close  n new  ? keys",
             Some((Kind::Session, o)) if truthy(pget(o, "bg")) && truthy(pget(o, "stopped")) => "x close  f files  n new  ? keys",
             Some((Kind::Session, o)) if truthy(pget(o, "bg")) => "x close  p pause  f files  ? keys",
@@ -2196,6 +2242,12 @@ impl App {
             }
             if item.kind == Kind::Plugin {
                 self.list.select_row(Some(&row)); // its details; Enter or double-click shows its files
+                row.grab_focus();
+                return;
+            }
+            if item.kind == Kind::Git {
+                // a click only selects: pull and push reach GitHub, so they take Enter or the menu
+                self.list.select_row(Some(&row));
                 row.grab_focus();
                 return;
             }
@@ -2304,6 +2356,7 @@ impl App {
                     self.toggle_node(&i, None);
                 }
             }
+            K::Right | K::l if kind == Some(Kind::Git) => {} // → never syncs; Enter does, after asking
             K::Return | K::KP_Enter | K::Right | K::l => {
                 if let Some(item) = item {
                     self.activate(&item);
@@ -2327,13 +2380,19 @@ impl App {
                 (Some(Kind::Handoff), Some(i)) => self.discard(&i.obj),
                 _ => {}
             },
-            K::p => {
-                if let (Some(Kind::Session), Some(i)) = (kind, item) {
-                    self.pause(&i.obj);
+            K::p => match (kind, item) {
+                (Some(Kind::Session), Some(i)) => self.pause(&i.obj),
+                (Some(Kind::Git), Some(i)) => self.git_action(&Self::git_root(&i), "pull"),
+                _ => {}
+            },
+            K::P => {
+                if let (Some(Kind::Git), Some(i)) = (kind, item) {
+                    self.git_action(&Self::git_root(&i), "push");
                 }
             }
             K::f => match (kind, item) {
                 (Some(Kind::Session), Some(i)) => self.files_for_session(&i.obj),
+                (Some(Kind::Git), Some(i)) => self.git_action(&Self::git_root(&i), "fetch"),
                 (Some(Kind::Plugin), Some(i)) => self.plugin_files(&i.obj),
                 _ => self.open_files(true),
             },
@@ -2348,6 +2407,7 @@ impl App {
                 if self.view.get() == View::Plugins {
                     self.load_plugins(true);
                 }
+                self.scm_poke();
             }
             K::question => self.show_help(),
             K::q => self.window.close(),
@@ -2380,6 +2440,7 @@ impl App {
             Kind::Lost => self.resume_lost(&item.obj),
             Kind::Project | Kind::Folder | Kind::Repo => self.toggle_node(item, None),
             Kind::Plugin => self.plugin_files(&item.obj),
+            Kind::Git => self.git_action(&Self::git_root(item), "sync"),
             Kind::Note => {}
         }
     }
@@ -2476,6 +2537,11 @@ impl App {
                     acts.append(Some("Show its files"), Some("row.open"));
                     acts.append(Some(if truthy(pget(o, "enabled")) { "Disable" } else { "Enable" }), Some("row.toggle-plugin"));
                 }
+                Kind::Git => {
+                    for (label, action) in scm::menu(o) {
+                        acts.append(Some(label), Some(action));
+                    }
+                }
                 Kind::Head => acts.append(Some(if truthy(pget(o, "folded")) { "Show this section" } else { "Fold this section" }), Some("row.open")),
                 Kind::Note => {}
             }
@@ -2528,6 +2594,10 @@ impl App {
         add("folders", |app, i| app.folders_popover(i));
         add("rename-folder", |app, i| app.rename_folder(i));
         add("files", |app, i| app.files_for_session(&i.obj));
+        add("git-sync", |app, i| app.git_action(&App::git_root(i), "sync"));
+        add("git-pull", |app, i| app.git_action(&App::git_root(i), "pull"));
+        add("git-push", |app, i| app.git_action(&App::git_root(i), "push"));
+        add("git-fetch", |app, i| app.git_action(&App::git_root(i), "fetch"));
         add("new-here", |app, i| app.new_session_in(sval(&i.obj, "cwd").to_owned()));
         add("toggle-plugin", |app, i| app.toggle_plugin(&i.obj));
         let a = gio::SimpleAction::new("new", None);
@@ -2556,6 +2626,56 @@ impl App {
         });
     }
 
+    /// Notifications for what changed since the last refresh, as the kitty sidebar sent them:
+    /// a session that starts waiting on you, a handoff that becomes ready. None while the phone
+    /// app is open (it shows there) and none of "your turn" while Plane has your attention.
+    fn notify_changes(self: &Rc<Self>) {
+        let Some(n) = self.notifier.get() else { return };
+        let snap = self.snap.borrow();
+        if !snap.loaded {
+            return;
+        }
+        let before = self.seen.borrow_mut().take();
+        let (seen, notices) = plane_core::notice::notices(before.as_ref(), &snap.sessions, &snap.handoffs, &snap.lost);
+        *self.seen.borrow_mut() = Some(seen);
+        if notices.is_empty() {
+            return;
+        }
+        let phone = phone_watching();
+        let looking = self.window.application().is_some_and(|a| a.windows().iter().any(|w| w.is_active()));
+        for notice in notices {
+            match notice {
+                plane_core::notice::Notice::Settled(id) => n.withdraw(&id),
+                plane_core::notice::Notice::Waiting(id, state) if !phone && !looking => {
+                    let Some(s) = snap.sessions.iter().find(|s| py_str(pget(s, "id")) == id) else { continue };
+                    let name = py_str(plane_core::or(&[pget(s, "name"), pget(s, "id")]));
+                    if state == "needs you" {
+                        n.waiting(&id, &format!("{name} needs you"), &short_needs(&py_str(pget(s, "needs")), 140));
+                    } else {
+                        n.waiting(&id, &format!("Your turn: {name}"), "");
+                    }
+                }
+                plane_core::notice::Notice::Ready(id) if !phone => {
+                    if let Some(h) = snap.handoffs.iter().find(|h| py_str(pget(h, "id")) == id) {
+                        n.ready(&py_str(plane_core::or(&[pget(h, "title"), pget(h, "id")])));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// A notification's Open button: bring Plane forward on that session.
+    fn open_from_note(self: &Rc<Self>, sid: &str) {
+        self.window.present();
+        std::thread::spawn(|| hypr::focus(&format!("class:^({})$", crate::CLASS)));
+        let session = self.snap.borrow().sessions.iter().find(|s| py_str(pget(s, "id")) == sid).cloned();
+        match session {
+            Some(s) => self.attach(&s),
+            None => self.say("that session has ended", "info"),
+        }
+    }
+
     fn attach(self: &Rc<Self>, s: &Value) {
         if !truthy(pget(s, "bg")) {
             let pid = pget(s, "pid").as_i64().unwrap_or(0);
@@ -2571,6 +2691,9 @@ impl App {
         let id = py_str(pget(s, "id"));
         let name = py_str(plane_core::or(&[pget(s, "name"), pget(s, "id")]));
         let cwd = if sval(s, "cwd").is_empty() { self.home.clone() } else { sval(s, "cwd").to_owned() };
+        if let Some(n) = self.notifier.get() {
+            n.withdraw(&id); // you're looking at it now
+        }
         self.open_session(&id, &name, &cwd);
     }
 
@@ -4913,6 +5036,15 @@ fn watch_later(dir: &Path, store: &gio::ListStore, ignored: &Rc<RefCell<HashSet<
     });
 }
 
+/// The phone app is open right now: `plane web` touches this flag every few seconds.
+fn phone_watching() -> bool {
+    let Some(runtime) = plane_core::control::socket_path().parent().map(Path::to_path_buf) else { return false };
+    match std::fs::metadata(runtime.join("plane-phone-open")).and_then(|m| m.modified()) {
+        Ok(t) => t.elapsed().map_or(true, |age| age.as_secs() < 20),
+        Err(_) => false,
+    }
+}
+
 /// The session the kitty Plane window has in its pane, if it's running (read-only).
 fn kitty_plane_shows() -> Option<String> {
     let runtime = plane_core::control::socket_path().parent()?.to_path_buf();
@@ -4963,9 +5095,14 @@ fn help_page() -> (gtk::Widget, gtk::Widget) {
         ("e", "enable / disable (new sessions pick it up)"),
         ("Enter / f", "its files"),
         ("r", "read the list again"),
+        ("#", "SOURCE CONTROL"),
+        ("", "Each project with a session or a handoff, against GitHub: main ↓2 ↑1 is 2 to pull, 1 to push; * is uncommitted changes. Fetched every 3 minutes."),
+        ("Enter", "sync: pull, then push (asks first); publish a new branch"),
+        ("p  P", "pull · push"),
+        ("f", "fetch"),
         ("#", "PLANE"),
         ("n", "new session"),
-        ("Esc", "back to Sessions from Handoffs or Plugins"),
+        ("Esc", "back to Sessions from another view"),
         ("t", "show / fold the right panel (Tasks, Changes, Environment)"),
         ("super ←→", "sidebar ⇄ session"),
         ("Ctrl+V", "paste into the session"),

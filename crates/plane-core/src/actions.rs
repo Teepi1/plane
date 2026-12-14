@@ -253,8 +253,8 @@ pub fn complete_dir(env: &Env, text: &str) -> String {
     }
 }
 
-/// Delete discarded handoffs older than [`DISCARD_KEEP_DAYS`]. Not called by the app while
-/// the kitty version runs, since that one already does it.
+/// Delete discarded handoffs older than [`DISCARD_KEEP_DAYS`]. The app's store does it once
+/// an hour, as the kitty sidebar and the phone server do.
 pub fn purge_discarded(env: &Env, fs: &mut Fs) {
     let cutoff = std::time::SystemTime::now() - std::time::Duration::from_secs(DISCARD_KEEP_DAYS * 86400);
     for f in glob_json(&env.discarded()) {

@@ -26,7 +26,7 @@ fn dispatch(lua: &str, classic: &[&str]) {
     }
 }
 
-/// Focus a window: `class:^(plane-next)$`, `pid:1234`.
+/// Focus a window: `class:^(plane)$`, `pid:1234`.
 pub fn focus(selector: &str) {
     dispatch(&format!("hl.dsp.focus({{ window = \"{selector}\" }})"), &["focuswindow", selector]);
 }

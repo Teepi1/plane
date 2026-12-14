@@ -1219,7 +1219,7 @@ class Hub:
         if session_locked():
             return False
         try:
-            return json.loads(P.hypr("activewindow", "-j").stdout or "{}").get("class") == P.CLASS
+            return json.loads(P.hypr("activewindow", "-j").stdout or "{}").get("class") in (P.CLASS, P.APP_CLASS)
         except (ValueError, AttributeError):
             return False
 

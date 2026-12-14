@@ -30,6 +30,21 @@ repo "$h/code/notes-site" main
 git -C "$h/code/plane" worktree add -q -b worktree-keyboard-fix "$h/code/plane/.claude/worktrees/keyboard-fix"
 printf 'draft\n' > "$h/code/web-app/CHANGELOG.md" # uncommitted
 
+# Source control: each project's "GitHub" is a bare repository under remotes/. Once fetched,
+# web-app is 2 behind, plane 1 ahead and notes-site in step.
+for p in plane web-app notes-site; do
+    git init -q --bare -b main "$d/remotes/$p.git"
+    git -C "$h/code/$p" remote add origin "$d/remotes/$p.git"
+    git -C "$h/code/$p" push -q -u origin main
+done
+git clone -q "$d/remotes/web-app.git" "$d/remotes/elsewhere"
+for n in 1 2; do
+    git -C "$d/remotes/elsewhere" -c user.email=demo@example.com -c user.name=demo commit -q --allow-empty -m "from elsewhere $n"
+done
+git -C "$d/remotes/elsewhere" push -q
+rm -rf "$d/remotes/elsewhere"
+git -C "$h/code/plane" commit -q --allow-empty -m "not pushed yet"
+
 # Each background session: a job file says how its turn ended. pid 1 always exists, so the
 # app counts them as running; 999999 doesn't, so that one is paused.
 job() { # job ID STATE NEEDS

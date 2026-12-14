@@ -1,6 +1,6 @@
 #!/bin/sh
 # Picture the app without putting it on the desktop: runs it under GTK's broadway backend
-# with its own runtime folder, saves a PNG, quits. Its refreshes are read-only, as always.
+# with its own runtime folder, saves a PNG, quits. It sends no notifications from there.
 #   tools/shot.sh OUT.png [KEYS...]     e.g. tools/shot.sh /tmp/help.png question
 # When Chrome is installed, a headless Chrome watches the broadway display: without a
 # browser, broadway never runs a frame, so style changes (a checked button, a hover look)

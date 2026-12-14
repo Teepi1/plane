@@ -1,21 +1,24 @@
-# Plane as a native app (in progress)
+# Plane as a native app
 
-The `plane` script in the main README is the kitty version: a curses sidebar inside a kitty
-window. This branch builds its successor, a native GTK 4 app written in Rust. It has the
-same sidebar beside built-in terminal tabs, plus file tabs you can edit.
+The `plane` script in the main README started as a curses sidebar inside a kitty window.
+This is its successor, a native GTK 4 app written in Rust, laid out like the Claude
+desktop app: the sidebar, tabs of sessions (as a chat or a terminal) and files you can
+edit, and a panel on the right.
 
-**Status:** it's built beside the kitty version, not in place of it. While the two exist
-side by side:
-- The app's window class is `plane-next`, so window rules and Super+arrows can tell the
-  two apart.
-- Its command is `plane-next`. The hooks and the status line still call the Python `plane`.
-- It sends no notifications.
-- Its background refresh writes nothing. Only actions you take write (the same files the
-  kitty sidebar writes), plus the folded sections it remembers.
+**Status:** it's Plane now. `plane open` (and so the app-menu launcher and your key
+binding) starts it once it's built in the checkout (see [Build and run](#build-and-run)).
+Until then, or with `plane open --kitty`, you get the kitty window.
+- The app's window class is `plane`, so the launcher and window rules for Plane find it.
+  The kitty window's class is now `plane-kitty`.
+- It sends the desktop notifications (see [Notifications](#notifications)). A kitty window
+  opened next to it leaves them to it, so nothing arrives twice.
+- Its refresh keeps the session records and clears out old discarded handoffs, as the
+  kitty sidebar's did.
+- The hooks, the status line, `plane handoff add`, `plane recover` and the phone server
+  stay in the Python `plane` script. They read and write the same files as the app.
 
-Switching over (`plane` becomes this app) is a later step; until then both can run at
-once. Avoid showing the same session in both at the same time: two views of one session
-at different sizes garble each other.
+Both windows can still run at once. Avoid showing the same session in both at the same
+time: two views of one session at different sizes garble each other.
 
 It's built for one machine (Arch, Hyprland, Noctalia), but nothing in it requires
 Hyprland or Noctalia.
@@ -33,15 +36,23 @@ Hyprland or Noctalia.
 - **[Claude Code](https://claude.com/claude-code)** with background sessions, as for the
   kitty version.
 - Optional: **Hyprland**, to raise the window and move focus with Super+arrows.
+- Optional: a **notification daemon** (any that implements the freedesktop one: Noctalia's,
+  mako, dunst…), for the notifications.
+- Optional: **kitty**, only for `plane open --kitty`.
 - Optional, only for the off-screen checks in `tools/`: **gtk4-broadwayd** (comes with
   gtk4), **google-chrome-stable**, **node** 22+ and **ImageMagick**.
 
 ## Build and run
 
+In your Plane checkout (where `~/.local/bin/plane` points):
+
 ```sh
 cargo build --release
-target/release/plane-next open        # starts the app, or brings it forward
+plane open                            # starts the app, or brings it forward
 ```
+
+`plane open` runs whatever is built in the checkout's `target/release`, so after each
+`git pull`, run `cargo build --release` again and restart the app.
 
 This produces two programs, which must stay side by side in `target/release`:
 
@@ -61,19 +72,12 @@ This produces two programs, which must stay side by side in `target/release`:
 
 They talk over a socket at `$XDG_RUNTIME_DIR/plane-next.sock`.
 
-### Launchers (optional)
+### Launchers
 
-An app-menu entry for the app itself; change the path to where you built it:
-
-```ini
-# ~/.local/share/applications/plane-next.desktop
-[Desktop Entry]
-Type=Application
-Name=Plane (new app)
-Exec=/path/to/plane/target/release/plane-next open
-Icon=plane
-StartupWMClass=plane-next
-```
+`./install.sh` puts a "Plane" launcher in the app menu that runs `plane open`, so it opens
+the app. Under Hyprland, window rules for class `plane` and a key bound to `plane open`
+apply to the app as they did to the kitty window. If you made rules or keys for
+`plane-next` while the two ran side by side, change them to `plane` / `plane open`.
 
 [`desktop/plane-next-edit.desktop`](../desktop/plane-next-edit.desktop) ("Plane editor",
 hidden from the menu) lets a file manager's *Open With* send files to the app. Its `Exec`
@@ -83,9 +87,6 @@ isn't made the default for anything. To make it the default for a type:
 ```sh
 xdg-mime default plane-next-edit.desktop text/plain
 ```
-
-Under Hyprland, a window rule for class `plane-next` (maximized, for example) and a key bound
-to `plane-next open` make it feel like the kitty version.
 
 ## Using it
 
@@ -99,11 +100,12 @@ The top of the sidebar is a nav, laid out like the Claude desktop app's:
 | **+ New session** (`n`) | Starts a session: pick a folder, name it, give it a first message. |
 | **Sessions** | Running sessions by project, then paused ones and those in other windows. |
 | **Handoffs** | The handoff queue. |
+| **Source control** | Each project's branch against GitHub: pull, push and sync. |
 | **Plugins** | Your installed Claude Code plugins. |
 | **Files** (`f`) | The files of the session you picked. |
 
-The counts beside them are running sessions (warm while one needs you), queued handoffs
-and enabled plugins. Esc goes back to Sessions.
+The counts beside them are running sessions (warm while one needs you), queued handoffs,
+projects out of step with GitHub (warm while one has commits to pull) and enabled plugins. Esc goes back to Sessions.
 
 ### Sessions
 
@@ -202,6 +204,42 @@ marketplace. The details panel shows the plugin's description from its manifest.
 
 Installing and removing plugins stays with `/plugin` in a session.
 
+### Source control
+
+The **Source control** view is the kitty sidebar's SOURCE CONTROL section: each git project
+that has a session or a queued handoff, with its branch read like VS Code's status bar.
+
+| Row | Means |
+|-----|-------|
+| `main ✓` | in step with GitHub |
+| `main ↓2 ↑1` | 2 commits to pull, 1 to push |
+| `main*` | uncommitted changes (they're pushed once you commit them) |
+| `topic · publish` | the branch isn't on GitHub yet |
+| `pulling…`, `failed` | an action running, or git's reason it failed (in the details) |
+
+Enter syncs (pull, then push, after one confirmation), `p` pulls, `P` pushes and `f`
+fetches; right-click for the same. A click only selects. A branch with no upstream gets
+*Publish branch* instead. A worktree's session counts as its main checkout. The app
+fetches every 3 minutes, so ↓ shows what's new before you pull, and reads each project's
+status every 5 seconds while you're looking at the view (every minute otherwise).
+
+It runs your own `git`, with your credentials and your `pull` settings. git gets no
+terminal to ask on, so a missing password or SSH passphrase fails with git's message
+instead of waiting, and a git that hangs is stopped after 2 minutes.
+
+### Notifications
+
+The app sends the notifications the kitty sidebar sent:
+- **"<session> needs you"** (with what it's asking) or **"Your turn: <session>"** when a
+  background session starts waiting on you. Its *Open* button brings Plane forward on that
+  session. There's one per session, replaced as its state changes and taken back once it
+  no longer waits on you or you open it.
+- **"Handoff ready"** when a handoff's session has finished writing it.
+
+None are sent while the phone app is open (it shows them there), and no "needs you" or
+"Your turn" while a Plane window has your focus. Notifications left from a previous run
+are taken back when the app starts: nothing would answer their *Open* button.
+
 ### Files
 
 Click **Files** (or press `f`). It shows the files of the session you last clicked, or of
@@ -277,6 +315,7 @@ terminal (see [A session's chat](#a-sessions-chat)). The sidebar's main keys:
 | e | enable / disable a plugin |
 | t | show / fold the right panel |
 | x, p | close, pause |
+| Enter, p, P, f | in Source control: sync, pull, push, fetch |
 | f, Esc | Files, back to Sessions |
 | / or Ctrl+P | find a file |
 | F2, Delete | rename, trash (in Files) |
@@ -290,9 +329,13 @@ terminal (see [A session's chat](#a-sessions-chat)). The sidebar's main keys:
 | `~/.config/plane/app.json` | Folded sections, projects and Files groups, the panel's view, width and zoom, the chat's text size, and whether sessions open as chat or terminal. Written only when you change one. |
 | `~/.config/plane/theme.css` | Colors as `@define-color` lines, watched for changes. Optional: built-in colors are used without it. The author's machine fills it from a Noctalia template. |
 | `$XDG_RUNTIME_DIR/plane-next-*` | The control socket, the editor's color scheme and the status icons, written at start. |
+| `~/.cache/plane/notes.json` | The notifications that are up, so the next start can take them back. Shared with the kitty version. |
 
 Everything else (`~/.claude`, `~/.local/share/plane`, `~/.cache/plane`) is read the same way
-the kitty version reads it, and written only by actions you take.
+the kitty version reads it. The refresh writes what the kitty sidebar's did: the record of
+running sessions (`~/.local/share/plane/live`, for crash recovery) and, once an hour, the
+removal of handoffs discarded more than 14 days ago. Everything else is written only by
+actions you take.
 
 ## Checking it
 
@@ -301,8 +344,8 @@ in a throwaway runtime folder, so the app on your screen is never touched:
 
 | Script | Checks |
 |---|---|
-| `tools/shot.sh OUT.png [KEYS…]` | Saves a picture; keys drive it (see `shot.rs` and the `shot::arm` call in `app.rs`). `handoffs` and `plugins` switch views; `panel:tasks` (or `changes`, `preview`, `plan`, `environment`, `pop`, `off`) drives the panel, and `panel:open=PATH` previews a file (`_` for a space). In a session tab, `chat:term` switches to the terminal, `chat:say=TEXT` sends a message, `chat:pick=N` picks option N and `chat:tools` opens the last tool line. With WebKit, give it time: `PLANE_SHOT_AFTER=8`. The window is see-through: `BACKDROP=COLOR` or `BACKDROP=IMAGE` puts a wallpaper behind it (ImageMagick). `CHROME` names the browser. |
-| `tools/demo_home.sh DIR` | Builds a made-up home to picture: projects, sessions in every state, handoffs, plugins. Its `claude attach` shows a captured screen (one session working, one asking to edit a file) and keeps what's typed into `DIR/typed-ID`. Run the app with `HOME=DIR/home PATH=DIR/bin:$PATH`. |
+| `tools/shot.sh OUT.png [KEYS…]` | Saves a picture; keys drive it (see `shot.rs` and the `shot::arm` call in `app.rs`). `handoffs`, `source` and `plugins` switch views; `panel:tasks` (or `changes`, `preview`, `plan`, `environment`, `pop`, `off`) drives the panel, and `panel:open=PATH` previews a file (`_` for a space). In a session tab, `chat:term` switches to the terminal, `chat:say=TEXT` sends a message, `chat:pick=N` picks option N and `chat:tools` opens the last tool line. With WebKit, give it time: `PLANE_SHOT_AFTER=8`. The window is see-through: `BACKDROP=COLOR` or `BACKDROP=IMAGE` puts a wallpaper behind it (ImageMagick). `CHROME` names the browser. |
+| `tools/demo_home.sh DIR` | Builds a made-up home to picture: projects (each with a made-up GitHub: one behind, one ahead, one in step), sessions in every state, handoffs, plugins. Its `claude attach` shows a captured screen (one session working, one asking to edit a file) and keeps what's typed into `DIR/typed-ID`. Run the app with `HOME=DIR/home PATH=DIR/bin:$PATH`. |
 | `tools/editor_check.sh DIR` | Outside edits, conflicts, refused saves. |
 | `tools/files_ops_check.sh DIR` | New, rename, trash, the live tree, find a file. |
 | `tools/click_check.sh DIR` | A real mouse click on a path in a session tab (headless Chrome). |
@@ -314,5 +357,6 @@ To picture an animation part-way through, set `GTK_SLOWDOWN=8`.
 
 ## Not done yet
 
-- Switching over from the kitty version (hooks, status line, `plane` command, notifications).
 - Plain shell tabs and split panes.
+- The hooks, status line and phone server are still the Python script. They work and
+  share the app's files, so there's no plan to rewrite them.
