@@ -248,6 +248,8 @@ pub(super) fn build() -> Panel {
     ch_view.set_editable(false);
     ch_view.set_cursor_visible(false);
     ch_view.set_wrap_mode(gtk::WrapMode::None);
+    ch_view.set_left_margin(10);
+    ch_view.set_top_margin(6);
     let diff_scroll = gtk::ScrolledWindow::new();
     diff_scroll.set_vexpand(true);
     diff_scroll.set_child(Some(&ch_view));
@@ -259,7 +261,6 @@ pub(super) fn build() -> Panel {
     ch_split.set_shrink_start_child(false);
     ch_split.set_shrink_end_child(false);
     ch_split.set_position(220);
-    ch_split.add_css_class("panel-split");
     stack.add_named(&ch_split, Some("changes"));
 
     // ---- Preview and Plan
