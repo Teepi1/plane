@@ -35,16 +35,20 @@ const DIFF_MAX: u64 = 2 * 1024 * 1024;
 pub(super) enum PView {
     Tasks,
     Changes,
+    Preview,
+    Plan,
     Environment,
 }
 
 impl PView {
-    pub const ALL: [PView; 3] = [PView::Tasks, PView::Changes, PView::Environment];
+    pub const ALL: [PView; 5] = [PView::Tasks, PView::Changes, PView::Preview, PView::Plan, PView::Environment];
 
     fn key(self) -> &'static str {
         match self {
             PView::Tasks => "tasks",
             PView::Changes => "changes",
+            PView::Preview => "preview",
+            PView::Plan => "plan",
             PView::Environment => "environment",
         }
     }
@@ -52,6 +56,8 @@ impl PView {
         match self {
             PView::Tasks => "Tasks",
             PView::Changes => "Changes",
+            PView::Preview => "Preview",
+            PView::Plan => "Plan",
             PView::Environment => "Environment",
         }
     }
@@ -63,6 +69,8 @@ impl PView {
         match self {
             PView::Tasks => 1.5,
             PView::Changes => 4.0,
+            PView::Preview => 1.5,
+            PView::Plan => 5.0,
             PView::Environment => 10.0,
         }
     }
@@ -101,6 +109,8 @@ pub(super) struct Panel {
     ch_open: gtk::Button,
     ch_buf: sv::Buffer,
     env_box: gtk::Box,
+    pub preview: super::preview::Preview,
+    pub plan: super::preview::Plan,
     zoom_css: gtk::CssProvider,
 
     open: Cell<bool>,
@@ -251,6 +261,11 @@ pub(super) fn build() -> Panel {
     ch_split.set_position(220);
     stack.add_named(&ch_split, Some("changes"));
 
+    // ---- Preview and Plan
+    let (preview, plan) = super::preview::build();
+    stack.add_named(&preview.page, Some("preview"));
+    stack.add_named(&plan.page, Some("plan"));
+
     // ---- Environment
     let env_box = gtk::Box::new(gtk::Orientation::Vertical, 4);
     env_box.add_css_class("panel-page");
@@ -311,6 +326,8 @@ pub(super) fn build() -> Panel {
         ch_open,
         ch_buf,
         env_box,
+        preview,
+        plan,
         zoom_css,
         open: Cell::new(open),
         view: Cell::new(view),
@@ -561,6 +578,7 @@ impl App {
             }
             glib::ControlFlow::Continue
         });
+        self.wire_preview();
         self.apply_zoom();
         self.show_panel_state();
     }
@@ -674,6 +692,8 @@ impl App {
     fn apply_zoom(&self) {
         let z = self.panel.zoom.get();
         self.panel.zoom_css.load_from_string(&format!(".panel-body {{ font-size: {z:.3}em; }}"));
+        self.panel.preview.render.set_zoom(z);
+        self.panel.plan.render.set_zoom(z);
     }
 
     /// Writes the panel's state to app.json a moment after the last change (a drag sends many).
@@ -716,7 +736,7 @@ impl App {
     }
 
     /// What the panel is about: what it follows, else the session selected on the left.
-    fn panel_subject(&self) -> Option<Subject> {
+    pub(super) fn panel_subject(&self) -> Option<Subject> {
         let f = self.panel.follows.borrow().clone().or_else(|| {
             self.current().filter(|i| i.kind == super::Kind::Session).map(|i| Follow::Session(py_str(pget(&i.obj, "id"))))
         })?;
@@ -766,6 +786,8 @@ impl App {
                     },
                 );
             }
+            PView::Preview => self.refresh_preview(subject),
+            PView::Plan => self.refresh_plan(subject),
             PView::Environment => {
                 let Some(s) = subject else {
                     self.show_env(None, None);
@@ -1037,11 +1059,17 @@ impl App {
         p.env_box.append(&grid);
     }
 
-    /// For the off-screen pictures: `panel:VIEW` opens it, `panel:pop` pops it out.
+    /// For the off-screen pictures: `panel:VIEW` opens it, `panel:pop` pops it out,
+    /// `panel:open=PATH` shows a file in Preview.
     pub(super) fn panel_shot(self: &Rc<Self>, what: &str) {
         match what {
             "pop" => self.pop_panel(),
             "off" => self.set_panel(false, None),
+            v if v.starts_with("open=") => {
+                // a file or address in Preview, as if typed: panel:open=~/x.html
+                self.set_panel(true, Some(PView::Preview));
+                self.panel.preview_address(&v["open=".len()..].replace('_', " "));
+            }
             v => {
                 if let Some(v) = PView::from_key(v) {
                     self.set_panel(true, Some(v));

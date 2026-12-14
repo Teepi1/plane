@@ -139,6 +139,16 @@ list.panel-list row.done .task-name { color: @plane_dim; text-decoration-line: l
 .panel-diff-head button:hover { background: mix(@term_0, @plane_fg, 0.1); }
 .panel-heading { color: @plane_dim; font-size: 0.8em; font-weight: bold; letter-spacing: 1px; margin-top: 10px; margin-bottom: 2px; }
 .panel-key { color: @plane_dim; }
+.preview-bar { padding: 6px 8px 4px 10px; }
+.preview-bar entry { min-height: 26px; font-family: monospace; font-size: 0.9em; }
+.preview-bar button { min-width: 28px; min-height: 26px; padding: 0; border-radius: 6px; background: transparent; border: none; box-shadow: none; color: @plane_dim; }
+.preview-bar button:hover { background: mix(@term_0, @plane_fg, 0.1); color: @plane_fg; }
+.preview-chips { padding: 0 8px 6px 10px; }
+.preview-chips flowboxchild { padding: 0; }
+button.preview-chip { min-height: 22px; padding: 0 8px; border-radius: 11px; font-size: 0.85em; background: alpha(@plane_dim, 0.14); border: 1px solid transparent; box-shadow: none; color: @plane_fg; }
+button.preview-chip.on { background: alpha(@plane_accent, 0.2); border-color: @plane_accent; }
+.preview-plan-head { padding: 8px 12px 4px 12px; color: @plane_dim; font-size: 0.9em; }
+.preview-picture { background: @plane_bg; }
 
 /* hover and press, everywhere you can click (\"Bigger\"): a tint, a lift with a shadow and
    an accent outline on hover; a dip on press. Dense list rows don't move up, so the list

@@ -85,6 +85,39 @@ task 1 completed "Reproduce the keyboard covering the reply box" "Reproducing th
 task 2 in_progress "Keep the focused field above the keyboard" "Keeping the field above the keyboard"
 task 3 pending "Check it on a narrow phone screen" "Checking a narrow screen"
 
+# what that session made, and its transcript: a page and notes it wrote, a plan it put to
+# you, and the facts the Environment view reads (model, permission mode, version)
+wt=$h/code/plane/.claude/worktrees/keyboard-fix
+cat > "$wt/keyboard-demo.html" <<'HTML'
+<!doctype html><html><head><meta charset="utf-8"><title>Keyboard demo</title><style>
+body { font: 15px system-ui, sans-serif; background: #10161f; color: #e8edf3; margin: 0; }
+.phone { width: 300px; margin: 24px auto; border: 2px solid #2c3a50; border-radius: 22px; overflow: hidden; }
+.chat { height: 230px; padding: 12px; } .bubble { background: #1f2b3d; border-radius: 12px; padding: 8px 10px; margin: 6px 0; }
+.reply { border-top: 1px solid #2c3a50; padding: 10px; background: #18212e; } .reply div { background: #0c111a; border-radius: 16px; padding: 8px 12px; color: #8c99ad; }
+.kb { height: 120px; background: #2c3a50; display: grid; place-items: center; color: #8c99ad; }
+h1 { font-size: 17px; text-align: center; margin-top: 18px; }
+</style></head><body><h1>Reply box stays above the keyboard</h1><div class="phone">
+<div class="chat"><div class="bubble">Ready to merge?</div><div class="bubble">Tests pass on the narrow screen.</div></div>
+<div class="reply"><div>Type a reply…</div></div><div class="kb">keyboard</div></div></body></html>
+HTML
+printf '# Keyboard fix notes\n\n- The reply box sat **under** the keyboard on phones.\n- Fixed with `visualViewport` resize events.\n\n| Screen | Before | After |\n|---|---|---|\n| 360 px | hidden | visible |\n| 412 px | hidden | visible |\n' > "$wt/NOTES.md"
+proj=$h/.claude/projects/demo-keyboard-fix
+mkdir -p "$proj"
+iso() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%S.000Z; }
+python3 - "$proj/11111111-1111-4111-8111-111111111111.jsonl" "$wt" "$(iso $((now - 900)))" "$(iso $((now - 300)))" <<'PY'
+import json, sys
+out, wt, t1, t2 = sys.argv[1:]
+plan = "# Plan: keep the reply box above the keyboard\n\n1. Reproduce it on a 360 px screen.\n2. Listen for `visualViewport` resizes and lift the reply box.\n3. Check it on a narrow phone screen.\n\nNothing else changes."
+use = lambda name, inp: {"type": "tool_use", "name": name, "input": inp}
+lines = [
+    {"type": "user", "timestamp": t1, "cwd": wt, "version": "2.9.1", "permissionMode": "acceptEdits", "message": {"role": "user", "content": "The keyboard covers the reply box"}},
+    {"type": "assistant", "timestamp": t1, "cwd": wt, "message": {"model": "claude-demo-model", "content": [use("ExitPlanMode", {"plan": plan})]}},
+    {"type": "assistant", "timestamp": t2, "cwd": wt, "message": {"model": "claude-demo-model", "content": [use("Write", {"file_path": wt + "/NOTES.md"})]}},
+    {"type": "assistant", "timestamp": t2, "cwd": wt, "message": {"model": "claude-demo-model", "content": [use("Write", {"file_path": wt + "/keyboard-demo.html"})]}},
+]
+open(out, "w").write("\n".join(json.dumps(l, separators=(",", ":")) for l in lines) + "\n")  # compact, as Claude Code writes
+PY
+
 # usage bars
 cat > "$h/.cache/plane/usage.json" <<EOF
 {"five_hour": {"pct": 62, "resetsAt": $((now + 5400))}, "seven_day": {"pct": 31, "resetsAt": $((now + 302400))}, "updatedAt": $now}

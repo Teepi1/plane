@@ -32,6 +32,7 @@ mod groups;
 mod nav;
 mod panel;
 mod plugins;
+mod preview;
 
 use nav::View;
 

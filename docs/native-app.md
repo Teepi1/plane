@@ -24,6 +24,10 @@ Hyprland or Noctalia.
 
 - Linux with **GTK 4.14+**, **VTE for GTK 4 (0.76+)** and **GtkSourceView 5**.
   On Arch: `pacman -S gtk4 vte4 gtksourceview5`.
+- **WebKitGTK 6.0**, for the panel's Preview of web pages. On Arch: `pacman -S webkitgtk-6.0`;
+  on Debian and Ubuntu: `libwebkitgtk-6.0-dev`. To build without it, use
+  `cargo build --release --no-default-features`; Preview then shows markdown and HTML as
+  text, SVG and images as pictures, and its browser button opens web pages.
 - **Rust** (stable; developed on 1.99).
 - **git**, used by the Files view and the editor's change marks.
 - **[Claude Code](https://claude.com/claude-code)** with background sessions, as for the
@@ -197,6 +201,8 @@ picked on the left, or the tab in front.
 |---|---|
 | **Tasks** | The session's task list as it works through it: done, in progress (with what it's doing now), waiting on another task, to do. Click a task for its description. |
 | **Changes** | What isn't committed in its folder, with lines added and removed. Click a file for its diff; double-click it (or **Open**) to edit it in a tab. |
+| **Preview** | A page, picture or document the session made, rendered: HTML, markdown, SVG and images, or code as text. Chips under the address offer what it edited lately and anything previewable that isn't committed; the newest is shown unless you pick one, and it reloads when the file changes. Type a path, a URL, or `:3000` for a local dev server. Links to other sites open in your browser. |
+| **Plan** | The latest plan it proposed (when it left plan mode), rendered as a page. |
 | **Environment** | Where and how it runs: its state, model, permission mode and Claude Code version; its folder, project, branch, worktree, upstream and last commit; your enabled plugins. Every value can be selected and copied. |
 
 - **The rail** at the window's right edge has a button for each view. A view's button
@@ -206,8 +212,9 @@ picked on the left, or the tab in front.
   second screen, say). The same button, or closing that window, puts it back.
 - **Zoom:** Ctrl + and Ctrl − make its text bigger and smaller, Ctrl 0 resets it.
 
-It reads the files Claude Code keeps (`~/.claude/tasks/`, the transcript's last lines)
-and runs `git status` and `git diff` while it shows. It writes nothing.
+It reads the files Claude Code keeps (`~/.claude/tasks/`, the transcript) and runs
+`git status` and `git diff` while it shows. It writes nothing. Right-click a web page in
+Preview for the web inspector.
 
 ### Opening and editing files
 
@@ -262,7 +269,7 @@ in a throwaway runtime folder, so the app on your screen is never touched:
 
 | Script | Checks |
 |---|---|
-| `tools/shot.sh OUT.png [KEYS…]` | Saves a picture; keys drive it (see `shot.rs` and the `shot::arm` call in `app.rs`). `handoffs` and `plugins` switch views; `panel:tasks` (or `changes`, `environment`, `pop`, `off`) drives the panel. `CHROME` names the browser. |
+| `tools/shot.sh OUT.png [KEYS…]` | Saves a picture; keys drive it (see `shot.rs` and the `shot::arm` call in `app.rs`). `handoffs` and `plugins` switch views; `panel:tasks` (or `changes`, `preview`, `plan`, `environment`, `pop`, `off`) drives the panel, and `panel:open=PATH` previews a file (`_` for a space). With WebKit, give it time: `PLANE_SHOT_AFTER=8`. `CHROME` names the browser. |
 | `tools/demo_home.sh DIR` | Builds a made-up home to picture: projects, sessions in every state, handoffs, plugins. Run the app with `HOME=DIR/home PATH=DIR/bin:$PATH`. |
 | `tools/editor_check.sh DIR` | Outside edits, conflicts, refused saves. |
 | `tools/files_ops_check.sh DIR` | New, rename, trash, the live tree, find a file. |
@@ -275,7 +282,6 @@ To picture an animation part-way through, set `GTK_SLOWDOWN=8`.
 
 ## Not done yet
 
-- The panel's Preview view (HTML, markdown, images, a local dev server) and Plan view.
 - A chat view of a session, scrollable and easy to copy from, with the terminal a click
   away.
 - Switching over from the kitty version (hooks, status line, `plane` command, notifications).
