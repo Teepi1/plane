@@ -2,7 +2,7 @@
 Type=Application
 Name=Plane editor
 Comment=Open a text file in Plane (the new app)
-Exec=/home/nate/Documents/Programming/plane/.claude/worktrees/native-app/target/release/plane-next edit %f
+Exec=/path/to/plane/target/release/plane-next edit %f
 Icon=plane
 Terminal=false
 NoDisplay=true
