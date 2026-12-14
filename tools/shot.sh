@@ -5,6 +5,8 @@
 # When Chrome is installed, a headless Chrome watches the broadway display: without a
 # browser, broadway never runs a frame, so style changes (a checked button, a hover look)
 # don't reach the picture. CHROME names another Chrome or Chromium binary.
+# The window is see-through, so a picture shows whatever is behind it. BACKDROP=COLOR or
+# BACKDROP=IMAGE (ImageMagick) puts that behind instead, the way a wallpaper would be.
 set -eu
 out=$1
 shift
@@ -28,4 +30,12 @@ XDG_RUNTIME_DIR=$rt GDK_BACKEND=broadway BROADWAY_DISPLAY=:7 PLANE_SHOT=$out PLA
 [ -n "$cpid" ] && { kill $cpid 2>/dev/null; wait $cpid 2>/dev/null; } || true
 kill $bpid 2>/dev/null || true
 rm -rf "$rt" 2>/dev/null || true
+if [ -n "${BACKDROP:-}" ] && [ -f "$out" ] && command -v convert >/dev/null 2>&1; then
+    size=$(identify -format %wx%h "$out")
+    if [ -f "$BACKDROP" ]; then
+        convert "$BACKDROP" -resize "$size^" -gravity center -extent "$size" "$out" -composite "$out"
+    else
+        convert -size "$size" "xc:$BACKDROP" "$out" -composite "$out"
+    fi
+fi
 ls -la "$out"

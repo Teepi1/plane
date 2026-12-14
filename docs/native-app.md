@@ -269,7 +269,7 @@ in a throwaway runtime folder, so the app on your screen is never touched:
 
 | Script | Checks |
 |---|---|
-| `tools/shot.sh OUT.png [KEYS…]` | Saves a picture; keys drive it (see `shot.rs` and the `shot::arm` call in `app.rs`). `handoffs` and `plugins` switch views; `panel:tasks` (or `changes`, `preview`, `plan`, `environment`, `pop`, `off`) drives the panel, and `panel:open=PATH` previews a file (`_` for a space). With WebKit, give it time: `PLANE_SHOT_AFTER=8`. `CHROME` names the browser. |
+| `tools/shot.sh OUT.png [KEYS…]` | Saves a picture; keys drive it (see `shot.rs` and the `shot::arm` call in `app.rs`). `handoffs` and `plugins` switch views; `panel:tasks` (or `changes`, `preview`, `plan`, `environment`, `pop`, `off`) drives the panel, and `panel:open=PATH` previews a file (`_` for a space). With WebKit, give it time: `PLANE_SHOT_AFTER=8`. The window is see-through: `BACKDROP=COLOR` or `BACKDROP=IMAGE` puts a wallpaper behind it (ImageMagick). `CHROME` names the browser. |
 | `tools/demo_home.sh DIR` | Builds a made-up home to picture: projects, sessions in every state, handoffs, plugins. Run the app with `HOME=DIR/home PATH=DIR/bin:$PATH`. |
 | `tools/editor_check.sh DIR` | Outside edits, conflicts, refused saves. |
 | `tools/files_ops_check.sh DIR` | New, rename, trash, the live tree, find a file. |

@@ -86,7 +86,7 @@ fn external(uri: &str) -> bool {
 /// Markdown as a page in the app's colors.
 fn markdown_page(md: &str, colors: &HashMap<String, gdk::RGBA>) -> String {
     let c = |k: &str, d: &str| colors.get(k).map(|c| format!("rgb({},{},{})", (c.red() * 255.0) as u8, (c.green() * 255.0) as u8, (c.blue() * 255.0) as u8)).unwrap_or_else(|| d.to_owned());
-    let (bg, alt, fg, dim, line, accent) = (c("plane_bg", "#0c111a"), c("plane_bg_alt", "#151c28"), c("plane_fg", "#f2f5f9"), c("plane_dim", "#8c99ad"), c("plane_outline", "#263247"), c("plane_accent", "#5ccff0"));
+    let (alt, fg, dim, line, accent) = (c("plane_bg_alt", "#151c28"), c("plane_fg", "#f2f5f9"), c("plane_dim", "#8c99ad"), c("plane_outline", "#263247"), c("plane_accent", "#5ccff0"));
     let mut opts = pulldown_cmark::Options::empty();
     opts.insert(pulldown_cmark::Options::ENABLE_TABLES);
     opts.insert(pulldown_cmark::Options::ENABLE_STRIKETHROUGH);
@@ -95,8 +95,8 @@ fn markdown_page(md: &str, colors: &HashMap<String, gdk::RGBA>) -> String {
     pulldown_cmark::html::push_html(&mut body, pulldown_cmark::Parser::new_ext(md, opts));
     format!(
         r#"<!doctype html><html><head><meta charset="utf-8"><style>
-:root {{ color-scheme: dark; }}
-body {{ background: {bg}; color: {fg}; font: 15px/1.55 system-ui, sans-serif; margin: 14px 18px; max-width: 900px; }}
+html, body {{ background: transparent; }}
+body {{ color: {fg}; font: 15px/1.55 system-ui, sans-serif; margin: 14px 18px; max-width: 900px; }}
 a {{ color: {accent}; }}
 h1, h2 {{ border-bottom: 1px solid {line}; padding-bottom: 4px; }}
 code {{ font-family: monospace; background: {alt}; padding: 1px 4px; border-radius: 4px; }}
@@ -180,7 +180,7 @@ impl Renderer {
     }
 
     #[cfg(feature = "webkit")]
-    fn web(&self, bg: Option<&gdk::RGBA>) -> webkit6::WebView {
+    fn web(&self) -> webkit6::WebView {
         use webkit6::prelude::*;
         if let Some(w) = self.web.borrow().as_ref() {
             return w.clone();
@@ -195,9 +195,18 @@ impl Renderer {
             s.set_allow_file_access_from_file_urls(false);
             s.set_allow_universal_access_from_file_urls(false);
         }
-        if let Some(bg) = bg {
-            w.set_background_color(bg); // no white flash before a dark page draws
-        }
+        // A page's process can die (a crash, too much memory, or it can't start): say so,
+        // rather than leave a blank panel.
+        let (note, stack) = (self.note.clone(), self.stack.clone());
+        w.connect_web_process_terminated(move |_, reason| {
+            let why = match reason {
+                webkit6::WebProcessTerminationReason::TerminatedByApi => return,
+                webkit6::WebProcessTerminationReason::ExceededMemoryLimit => "it ran out of memory",
+                _ => "its process stopped",
+            };
+            note.set_text(&format!("The page can't be shown: {why}. Reload (the arrow above) to try again."));
+            stack.set_visible_child_name("note");
+        });
         w.set_zoom_level(self.zoom.get());
         // a link off this machine opens in your browser
         w.connect_decide_policy(|_, decision, kind| {
@@ -223,18 +232,21 @@ impl Renderer {
     }
 
     /// A page by its address (`file://` or `http://`).
-    fn show_uri(&self, uri: &str, bg: Option<&gdk::RGBA>) -> bool {
+    fn show_uri(&self, uri: &str) -> bool {
         #[cfg(feature = "webkit")]
         {
             use webkit6::prelude::*;
-            let w = self.web(bg);
+            let w = self.web();
+            // white under the page, as in a browser: a page without colors of its own
+            // (most quick HTML) would otherwise be black text on the dark panel
+            w.set_background_color(&gdk::RGBA::WHITE);
             w.load_uri(uri);
             self.stack.set_visible_child_name("web");
             true
         }
         #[cfg(not(feature = "webkit"))]
         {
-            let _ = (uri, bg);
+            let _ = uri;
             false
         }
     }
@@ -243,7 +255,9 @@ impl Renderer {
         #[cfg(feature = "webkit")]
         {
             use webkit6::prelude::*;
-            let w = self.web(colors.get("plane_bg"));
+            let w = self.web();
+            // the app's own page: see-through, like the rest of the panel
+            w.set_background_color(&gdk::RGBA::TRANSPARENT);
             let base = base.map(|d| format!("{}/", file_uri(d).trim_end_matches('/')));
             w.load_html(&markdown_page(md, colors), base.as_deref());
             self.stack.set_visible_child_name("web");
@@ -267,7 +281,7 @@ impl Renderer {
                 self.stack.set_visible_child_name("picture");
             }
             _ => {
-                if !self.show_uri(&file_uri(path), colors.get("plane_bg")) {
+                if !self.show_uri(&file_uri(path)) {
                     // without WebKit: SVG as a picture, HTML as text
                     if ext(path) == "svg" {
                         self.picture.set_filename(Some(path));
@@ -590,7 +604,7 @@ impl App {
             Target::File(p) if !p.is_file() => pv.render.show_note("That file is gone."),
             Target::File(p) => pv.render.show_file(p, &colors),
             Target::Url(u) => {
-                if !pv.render.show_uri(u, colors.get("plane_bg")) {
+                if !pv.render.show_uri(u) {
                     pv.render.show_note("This build has no web view (WebKitGTK): the browser button opens it.");
                 }
             }

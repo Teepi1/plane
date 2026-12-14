@@ -103,12 +103,12 @@ button.count-btn.turn { color: @plane_accent; border-color: @plane_accent; }
 .nav .nav-count.warn { color: @plane_warn; font-weight: bold; }
 .nav .nav-key { color: @plane_dim; font-size: 0.85em; font-family: monospace; }
 list.sessions row .where { color: @plane_dim; font-size: 0.85em; }
-/* the right panel and its rail, as in Claude's right pane */
-.rail { padding: 6px 3px; border-left: 1px solid @plane_outline; background: @plane_bg; }
+/* the right panel and its rail, as in Claude's right pane; see-through like the sidebar */
+.rail { padding: 6px 3px; border-left: 1px solid @plane_outline; background: alpha(@term_bg, 0.8); }
 .rail button { min-width: 30px; min-height: 30px; padding: 0; border-radius: 7px; background: transparent; border: none; box-shadow: none; color: @plane_dim; }
 .rail button:hover { background: mix(@term_0, @plane_fg, 0.1); color: @plane_fg; }
 .rail button.on { background: alpha(@plane_accent, 0.18); color: @plane_accent; }
-.panel { background: @plane_bg; color: @plane_fg; border-left: 1px solid @plane_outline; }
+.panel { background: alpha(@term_bg, 0.8); color: @plane_fg; border-left: 1px solid @plane_outline; }
 .panel-head { padding: 8px 6px 8px 12px; border-bottom: 1px solid @plane_outline; }
 .panel-head button { min-width: 28px; min-height: 28px; padding: 0; border-radius: 7px; background: transparent; border: none; box-shadow: none; color: @plane_dim; }
 .panel-head button:hover { background: mix(@term_0, @plane_fg, 0.1); color: @plane_fg; }
@@ -121,8 +121,9 @@ list.sessions row .where { color: @plane_dim; font-size: 0.85em; }
 .panel-level block.filled { background: @plane_ok; }
 .panel-level block.empty { background: alpha(@plane_dim, 0.25); }
 list.panel-list { background: transparent; }
-list.panel-list row { padding: 5px 4px; border-radius: 6px; }
-list.panel-list row:hover { background: mix(@plane_bg, @plane_fg, 0.06); }
+list.panel-list row { padding: 5px 4px; border-radius: 6px; color: @plane_fg; }
+paned.panel-split > separator { min-height: 1px; padding: 0; border: none; box-shadow: none; background: @plane_outline; background-image: none; margin: 0; }
+list.panel-list row:hover { background: alpha(@plane_fg, 0.06); }
 list.panel-list row:selected { background: alpha(@plane_accent, 0.16); color: @plane_fg; }
 .task-glyph { font-weight: bold; min-width: 14px; }
 .task-caption { font-size: 0.85em; color: @plane_dim; }
@@ -133,14 +134,14 @@ list.panel-list row.done .task-name { color: @plane_dim; text-decoration-line: l
 .change-file { font-weight: bold; }
 .change-dir { color: @plane_dim; font-size: 0.85em; }
 .change-count { font-family: monospace; font-size: 0.85em; }
-.panel-diff-head { padding: 4px 8px 4px 12px; border-top: 1px solid @plane_outline; border-bottom: 1px solid @plane_outline; }
+.panel-diff-head { padding: 4px 8px 4px 12px; border-bottom: 1px solid @plane_outline; }
 .panel-file { font-family: monospace; font-size: 0.9em; }
 .panel-diff-head button { min-height: 24px; padding: 0 10px; border-radius: 6px; background: transparent; border: 1px solid @plane_outline; box-shadow: none; color: @plane_fg; }
 .panel-diff-head button:hover { background: mix(@term_0, @plane_fg, 0.1); }
 .panel-heading { color: @plane_dim; font-size: 0.8em; font-weight: bold; letter-spacing: 1px; margin-top: 10px; margin-bottom: 2px; }
 .panel-key { color: @plane_dim; }
 .preview-bar { padding: 6px 8px 4px 10px; }
-.preview-bar entry { min-height: 26px; font-family: monospace; font-size: 0.9em; }
+.preview-bar entry { min-height: 26px; font-family: monospace; font-size: 0.9em; background: @term_0; color: @plane_fg; border: 1px solid @plane_outline; }
 .preview-bar button { min-width: 28px; min-height: 26px; padding: 0; border-radius: 6px; background: transparent; border: none; box-shadow: none; color: @plane_dim; }
 .preview-bar button:hover { background: mix(@term_0, @plane_fg, 0.1); color: @plane_fg; }
 .preview-chips { padding: 0 8px 6px 10px; }
@@ -148,7 +149,7 @@ list.panel-list row.done .task-name { color: @plane_dim; text-decoration-line: l
 button.preview-chip { min-height: 22px; padding: 0 8px; border-radius: 11px; font-size: 0.85em; background: alpha(@plane_dim, 0.14); border: 1px solid transparent; box-shadow: none; color: @plane_fg; }
 button.preview-chip.on { background: alpha(@plane_accent, 0.2); border-color: @plane_accent; }
 .preview-plan-head { padding: 8px 12px 4px 12px; color: @plane_dim; font-size: 0.9em; }
-.preview-picture { background: @plane_bg; }
+.preview-picture { background: transparent; }
 
 /* hover and press, everywhere you can click (\"Bigger\"): a tint, a lift with a shadow and
    an accent outline on hover; a dip on press. Dense list rows don't move up, so the list

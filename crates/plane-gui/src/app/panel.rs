@@ -259,6 +259,7 @@ pub(super) fn build() -> Panel {
     ch_split.set_shrink_start_child(false);
     ch_split.set_shrink_end_child(false);
     ch_split.set_position(220);
+    ch_split.add_css_class("panel-split");
     stack.add_named(&ch_split, Some("changes"));
 
     // ---- Preview and Plan
