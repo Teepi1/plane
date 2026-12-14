@@ -30,6 +30,7 @@ use plane_core::folders::{self, Node};
 
 mod groups;
 mod nav;
+mod panel;
 mod plugins;
 
 use nav::View;
@@ -225,6 +226,8 @@ pub struct App {
     turn_btn: gtk::Button,
     /// + New session, the views (Sessions, Handoffs, Plugins) and Files.
     nav: nav::Nav,
+    /// The right panel: Tasks, Changes, Environment.
+    panel: panel::Panel,
     /// What the list shows, and the row last selected in each view.
     view: Cell<View>,
     view_sel: RefCell<HashMap<View, String>>,
@@ -648,6 +651,12 @@ impl App {
         big.add_css_class("big");
         let small = gtk::Label::new(Some("Click a session on the left to open it, or + New session to start one."));
         let small2 = gtk::Label::new(Some("Click a file path in a session, or open Files, to edit a file."));
+        for l in [&small, &small2] {
+            l.set_wrap(true); // the tabs' side can then be narrow, for a wide panel
+            l.set_justify(gtk::Justification::Center);
+            l.set_margin_start(12);
+            l.set_margin_end(12);
+        }
         inner.append(&big);
         inner.append(&small);
         inner.append(&small2);
@@ -657,9 +666,12 @@ impl App {
         right.add_named(&notebook, Some("tabs"));
         right.set_visible_child_name("empty");
 
+        // the tabs, then the right panel (Tasks, Changes, Environment) and its rail
+        let panel = panel::build();
+        panel.work.set_start_child(Some(&right));
         let paned = gtk::Paned::new(gtk::Orientation::Horizontal);
         paned.set_start_child(Some(&sidebar));
-        paned.set_end_child(Some(&right));
+        paned.set_end_child(Some(&panel.outer));
         paned.set_resize_start_child(false);
         paned.set_shrink_start_child(false);
         paned.set_shrink_end_child(false);
@@ -675,6 +687,7 @@ impl App {
             needs_btn,
             turn_btn,
             nav,
+            panel,
             view: Cell::new(View::Sessions),
             view_sel: RefCell::new(HashMap::new()),
             switching: Cell::new(false),
@@ -800,6 +813,8 @@ impl App {
                 app.nav.handoffs.button.set_active(true);
             } else if name == "plugins" {
                 app.nav.plugins.button.set_active(true);
+            } else if let Some(what) = name.strip_prefix("panel:") {
+                app.panel_shot(what);
             } else if let Some(text) = name.strip_prefix("find:") {
                 app.find_a_file();
                 app.fp_search.set_text(&text.replace('_', " "));
@@ -1039,6 +1054,7 @@ impl App {
         });
         self.list.add_controller(menu_click);
         self.install_actions();
+        self.wire_panel();
 
         // the order holds while you're in the list: keyboard focus or the pointer over it
         let focus = gtk::EventControllerFocus::new();
@@ -2283,6 +2299,7 @@ impl App {
                 }
             }
             K::slash => self.find_a_file(),
+            K::t => self.toggle_panel(),
             K::Escape if self.view.get() != View::Sessions => self.set_view(View::Sessions),
             K::n => match (kind, item) {
                 (Some(Kind::Repo), Some(i)) => self.new_session_in(sval(&i.obj, "cwd").to_owned()),
@@ -3596,6 +3613,7 @@ impl App {
     /// `by_click` (a click on a session) overrides a folder picked by hand; tab switches
     /// and selection moves don't.
     fn follow(self: &Rc<Self>, f: Follow, by_click: bool) {
+        self.panel_follow(&f); // the panel follows what you look at, even past a pinned folder
         if by_click {
             self.fp_pinned.set(false);
         } else if self.fp_pinned.get() {
@@ -4920,6 +4938,7 @@ fn help_page() -> (gtk::Widget, gtk::Widget) {
         ("#", "PLANE"),
         ("n", "new session"),
         ("Esc", "back to Sessions from Handoffs or Plugins"),
+        ("t", "show / fold the right panel (Tasks, Changes, Environment)"),
         ("super ←→", "sidebar ⇄ session"),
         ("Ctrl+V", "paste into the session"),
         ("r", "refresh"),

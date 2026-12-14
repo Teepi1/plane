@@ -103,6 +103,42 @@ button.count-btn.turn { color: @plane_accent; border-color: @plane_accent; }
 .nav .nav-count.warn { color: @plane_warn; font-weight: bold; }
 .nav .nav-key { color: @plane_dim; font-size: 0.85em; font-family: monospace; }
 list.sessions row .where { color: @plane_dim; font-size: 0.85em; }
+/* the right panel and its rail, as in Claude's right pane */
+.rail { padding: 6px 3px; border-left: 1px solid @plane_outline; background: @plane_bg; }
+.rail button { min-width: 30px; min-height: 30px; padding: 0; border-radius: 7px; background: transparent; border: none; box-shadow: none; color: @plane_dim; }
+.rail button:hover { background: mix(@term_0, @plane_fg, 0.1); color: @plane_fg; }
+.rail button.on { background: alpha(@plane_accent, 0.18); color: @plane_accent; }
+.panel { background: @plane_bg; color: @plane_fg; border-left: 1px solid @plane_outline; }
+.panel-head { padding: 8px 6px 8px 12px; border-bottom: 1px solid @plane_outline; }
+.panel-head button { min-width: 28px; min-height: 28px; padding: 0; border-radius: 7px; background: transparent; border: none; box-shadow: none; color: @plane_dim; }
+.panel-head button:hover { background: mix(@term_0, @plane_fg, 0.1); color: @plane_fg; }
+.panel-title { font-weight: bold; }
+.panel-subject { color: @plane_dim; font-size: 0.85em; }
+.panel-page { padding: 10px 12px; }
+.panel-count { color: @plane_fg; font-weight: bold; }
+.panel-note { color: @plane_dim; }
+.panel-level { min-height: 4px; margin-bottom: 4px; }
+.panel-level block.filled { background: @plane_ok; }
+.panel-level block.empty { background: alpha(@plane_dim, 0.25); }
+list.panel-list { background: transparent; }
+list.panel-list row { padding: 5px 4px; border-radius: 6px; }
+list.panel-list row:hover { background: mix(@plane_bg, @plane_fg, 0.06); }
+list.panel-list row:selected { background: alpha(@plane_accent, 0.16); color: @plane_fg; }
+.task-glyph { font-weight: bold; min-width: 14px; }
+.task-caption { font-size: 0.85em; color: @plane_dim; }
+.task-desc { font-size: 0.9em; color: @plane_dim; margin-top: 4px; }
+.task-id { font-size: 0.8em; color: @plane_dim; }
+list.panel-list row.done .task-name { color: @plane_dim; text-decoration-line: line-through; }
+.change-word { font-family: monospace; font-weight: bold; min-width: 12px; }
+.change-file { font-weight: bold; }
+.change-dir { color: @plane_dim; font-size: 0.85em; }
+.change-count { font-family: monospace; font-size: 0.85em; }
+.panel-diff-head { padding: 4px 8px 4px 12px; border-top: 1px solid @plane_outline; border-bottom: 1px solid @plane_outline; }
+.panel-file { font-family: monospace; font-size: 0.9em; }
+.panel-diff-head button { min-height: 24px; padding: 0 10px; border-radius: 6px; background: transparent; border: 1px solid @plane_outline; box-shadow: none; color: @plane_fg; }
+.panel-diff-head button:hover { background: mix(@term_0, @plane_fg, 0.1); }
+.panel-heading { color: @plane_dim; font-size: 0.8em; font-weight: bold; letter-spacing: 1px; margin-top: 10px; margin-bottom: 2px; }
+.panel-key { color: @plane_dim; }
 
 /* hover and press, everywhere you can click (\"Bigger\"): a tint, a lift with a shadow and
    an accent outline on hover; a dip on press. Dense list rows don't move up, so the list

@@ -1,0 +1,1155 @@
+//! The right panel, as in the Claude desktop app: what the session you're looking at is
+//! doing, beside it.
+//! - **Tasks:** its task list, live.
+//! - **Changes:** what isn't committed in its folder, each file's diff.
+//! - **Environment:** where and how it runs.
+//!
+//! It follows the session you picked on the left, or the tab in front. Its handle resizes
+//! it. The rail at the window's right edge opens and folds it, and so does `t` in the
+//! sidebar. It pops out into a window of its own and back, and Ctrl + / Ctrl − / Ctrl 0
+//! zoom it. Width, view, zoom and whether it's open are remembered in `app.json`.
+
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use gtk::prelude::*;
+use gtk::{gdk, glib, pango};
+use plane_core::repo::{self, GitFacts};
+use plane_core::state::session_state;
+use plane_core::tasks::{self, Status, Task};
+use plane_core::{files, num, pget, py_str, truthy};
+use serde_json::{json, Value};
+use sourceview5 as sv;
+use sv::prelude::*;
+
+use super::{app_config_path, clickable, label, set_tone, sval, App, Follow};
+use crate::text::{ago, now, tilde};
+use crate::{editor, icons};
+
+/// Biggest file whose diff is shown (bytes).
+const DIFF_MAX: u64 = 2 * 1024 * 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(super) enum PView {
+    Tasks,
+    Changes,
+    Environment,
+}
+
+impl PView {
+    pub const ALL: [PView; 3] = [PView::Tasks, PView::Changes, PView::Environment];
+
+    fn key(self) -> &'static str {
+        match self {
+            PView::Tasks => "tasks",
+            PView::Changes => "changes",
+            PView::Environment => "environment",
+        }
+    }
+    fn title(self) -> &'static str {
+        match self {
+            PView::Tasks => "Tasks",
+            PView::Changes => "Changes",
+            PView::Environment => "Environment",
+        }
+    }
+    fn from_key(s: &str) -> Option<PView> {
+        PView::ALL.into_iter().find(|v| v.key() == s)
+    }
+    /// How often it's read again while it shows (seconds).
+    fn every(self) -> f64 {
+        match self {
+            PView::Tasks => 1.5,
+            PView::Changes => 4.0,
+            PView::Environment => 10.0,
+        }
+    }
+}
+
+/// What the panel is about: a folder, and the session working in it when there is one.
+#[derive(Clone)]
+pub(super) struct Subject {
+    pub root: PathBuf,
+    pub session: Option<Value>,
+    pub name: String,
+}
+
+pub(super) struct Panel {
+    /// The tabs on the left, the panel on the right.
+    pub work: gtk::Paned,
+    /// `work` and the rail, side by side: the main area of the window.
+    pub outer: gtk::Box,
+    /// Where `root` sits when it isn't popped out.
+    slot: gtk::Box,
+    root: gtk::Box,
+    rail_btns: Vec<(PView, gtk::Button)>,
+    title: gtk::Label,
+    subject: gtk::Label,
+    stack: gtk::Stack,
+    pop_btn: gtk::Button,
+    close_btn: gtk::Button,
+    tasks_head: gtk::Label,
+    tasks_level: gtk::LevelBar,
+    tasks_list: gtk::ListBox,
+    tasks_note: gtk::Label,
+    ch_head: gtk::Label,
+    ch_list: gtk::ListBox,
+    ch_note: gtk::Label,
+    ch_file: gtk::Label,
+    ch_open: gtk::Button,
+    ch_buf: sv::Buffer,
+    env_box: gtk::Box,
+    zoom_css: gtk::CssProvider,
+
+    open: Cell<bool>,
+    view: Cell<PView>,
+    width: Cell<i32>,
+    zoom: Cell<f64>,
+    popped: RefCell<Option<gtk::Window>>,
+    /// The position is being set from code: not a drag.
+    placing: Cell<bool>,
+    /// A button is down in the panel's area: a handle move now is a drag.
+    dragging: Cell<bool>,
+    /// What it follows: set by `App::follow`.
+    follows: RefCell<Option<Follow>>,
+    /// What each view last drew, so an unchanged read doesn't redraw (and lose the scroll).
+    shown: RefCell<HashMap<PView, String>>,
+    last_read: Cell<f64>,
+    reading: Cell<bool>,
+    /// Tasks whose description is unfolded (by id).
+    unfolded: RefCell<HashSet<String>>,
+    /// The file whose diff Changes shows.
+    ch_sel: RefCell<Option<PathBuf>>,
+    save_gen: Cell<u32>,
+}
+
+fn icon_button(icon: &str, tip: &str) -> gtk::Button {
+    let b = gtk::Button::new();
+    let img = gtk::Image::from_icon_name(&icons::name(icon));
+    img.set_pixel_size(16);
+    b.set_child(Some(&img));
+    b.set_tooltip_text(Some(tip));
+    b.set_focus_on_click(false);
+    clickable(&b);
+    b
+}
+
+fn scrolled(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
+    let s = gtk::ScrolledWindow::new();
+    s.set_hscrollbar_policy(gtk::PolicyType::Never);
+    s.set_vexpand(true);
+    s.set_child(Some(child));
+    s
+}
+
+fn note(text: &str) -> gtk::Label {
+    let l = label(text, &["panel-note"]);
+    l.set_wrap(true);
+    l.set_xalign(0.0);
+    l
+}
+
+pub(super) fn build() -> Panel {
+    let work = gtk::Paned::new(gtk::Orientation::Horizontal);
+    work.set_hexpand(true);
+    work.set_resize_start_child(true);
+    work.set_resize_end_child(false); // the panel keeps its width when the window changes size
+    work.set_shrink_start_child(false);
+    work.set_shrink_end_child(false);
+    work.set_wide_handle(false);
+
+    // ---- header: the view's name, what it's about, pop out and close
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    root.add_css_class("panel");
+    let head = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    head.add_css_class("panel-head");
+    let names = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    names.set_hexpand(true);
+    let title = label("Tasks", &["panel-title"]);
+    let subject = label("", &["panel-subject"]);
+    subject.set_ellipsize(pango::EllipsizeMode::End);
+    names.append(&title);
+    names.append(&subject);
+    let pop_btn = icon_button("popout", "Pop out into a window of its own");
+    let close_btn = icon_button("close", "Fold the panel away (t in the sidebar)");
+    head.append(&names);
+    head.append(&pop_btn);
+    head.append(&close_btn);
+    root.append(&head);
+
+    let stack = gtk::Stack::new();
+    stack.set_vexpand(true);
+    stack.add_css_class("panel-body");
+
+    // ---- Tasks
+    let tasks_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    tasks_box.add_css_class("panel-page");
+    let tasks_head = label("", &["panel-count"]);
+    tasks_head.set_xalign(0.0);
+    tasks_head.set_wrap(true);
+    let tasks_level = gtk::LevelBar::new();
+    tasks_level.set_mode(gtk::LevelBarMode::Continuous);
+    tasks_level.add_css_class("panel-level");
+    let tasks_list = gtk::ListBox::new();
+    tasks_list.add_css_class("panel-list");
+    tasks_list.set_selection_mode(gtk::SelectionMode::None);
+    tasks_list.set_activate_on_single_click(true);
+    let tasks_note = note("");
+    tasks_box.append(&tasks_head);
+    tasks_box.append(&tasks_level);
+    tasks_box.append(&tasks_note);
+    tasks_box.append(&tasks_list);
+    stack.add_named(&scrolled(&tasks_box), Some("tasks"));
+
+    // ---- Changes: the files over the selected one's diff
+    let ch_top = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    ch_top.add_css_class("panel-page");
+    let ch_head = label("", &["panel-count"]);
+    ch_head.set_xalign(0.0);
+    ch_head.set_wrap(true);
+    let ch_note = note("");
+    let ch_list = gtk::ListBox::new();
+    ch_list.add_css_class("panel-list");
+    ch_list.set_selection_mode(gtk::SelectionMode::Single);
+    ch_top.append(&ch_head);
+    ch_top.append(&ch_note);
+    ch_top.append(&ch_list);
+    let ch_bottom = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let ch_bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    ch_bar.add_css_class("panel-diff-head");
+    let ch_file = label("", &["panel-file"]);
+    ch_file.set_hexpand(true);
+    ch_file.set_ellipsize(pango::EllipsizeMode::Start);
+    let ch_open = gtk::Button::with_label("Open");
+    ch_open.set_tooltip_text(Some("Open the file in a tab (or double-click it)"));
+    ch_open.set_focus_on_click(false);
+    clickable(&ch_open);
+    ch_bar.append(&ch_file);
+    ch_bar.append(&ch_open);
+    let ch_buf = sv::Buffer::new(None);
+    ch_buf.set_language(sv::LanguageManager::default().language("diff").as_ref());
+    ch_buf.set_style_scheme(editor::scheme().as_ref());
+    let ch_view = sv::View::with_buffer(&ch_buf);
+    ch_view.add_css_class("editor");
+    ch_view.add_css_class("panel-diff");
+    ch_view.set_monospace(true);
+    ch_view.set_editable(false);
+    ch_view.set_cursor_visible(false);
+    ch_view.set_wrap_mode(gtk::WrapMode::None);
+    let diff_scroll = gtk::ScrolledWindow::new();
+    diff_scroll.set_vexpand(true);
+    diff_scroll.set_child(Some(&ch_view));
+    ch_bottom.append(&ch_bar);
+    ch_bottom.append(&diff_scroll);
+    let ch_split = gtk::Paned::new(gtk::Orientation::Vertical);
+    ch_split.set_start_child(Some(&scrolled(&ch_top)));
+    ch_split.set_end_child(Some(&ch_bottom));
+    ch_split.set_shrink_start_child(false);
+    ch_split.set_shrink_end_child(false);
+    ch_split.set_position(220);
+    stack.add_named(&ch_split, Some("changes"));
+
+    // ---- Environment
+    let env_box = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    env_box.add_css_class("panel-page");
+    stack.add_named(&scrolled(&env_box), Some("environment"));
+
+    root.append(&stack);
+    let slot = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    slot.set_width_request(220);
+    slot.append(&root);
+    work.set_end_child(Some(&slot));
+
+    // ---- the rail: one button a view, always there
+    let rail = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    rail.add_css_class("rail");
+    let rail_btns: Vec<(PView, gtk::Button)> = PView::ALL
+        .into_iter()
+        .map(|v| {
+            let b = icon_button(v.key(), v.title());
+            rail.append(&b);
+            (v, b)
+        })
+        .collect();
+    let outer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    outer.append(&work);
+    outer.append(&rail);
+
+    let zoom_css = gtk::CssProvider::new();
+    if let Some(d) = gdk::Display::default() {
+        gtk::style_context_add_provider_for_display(&d, &zoom_css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 2);
+    }
+
+    // remembered: open, view, width, zoom
+    let saved = plane_core::read_json(&app_config_path()).map(|v| v["panel"].clone()).unwrap_or(Value::Null);
+    let open = saved.get("open").and_then(Value::as_bool).unwrap_or(true);
+    let view = saved.get("view").and_then(Value::as_str).and_then(PView::from_key).unwrap_or(PView::Tasks);
+    let width = saved.get("width").and_then(Value::as_i64).map(|w| w as i32).unwrap_or(380).clamp(240, 1600);
+    let zoom = saved.get("zoom").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.6, 2.5);
+
+    Panel {
+        work,
+        outer,
+        slot,
+        root,
+        rail_btns,
+        title,
+        subject,
+        stack,
+        pop_btn,
+        close_btn,
+        tasks_head,
+        tasks_level,
+        tasks_list,
+        tasks_note,
+        ch_head,
+        ch_list,
+        ch_note,
+        ch_file,
+        ch_open,
+        ch_buf,
+        env_box,
+        zoom_css,
+        open: Cell::new(open),
+        view: Cell::new(view),
+        width: Cell::new(width),
+        zoom: Cell::new(zoom),
+        popped: RefCell::new(None),
+        placing: Cell::new(false),
+        dragging: Cell::new(false),
+        follows: RefCell::new(None),
+        shown: RefCell::new(HashMap::new()),
+        last_read: Cell::new(0.0),
+        reading: Cell::new(false),
+        unfolded: RefCell::new(HashSet::new()),
+        ch_sel: RefCell::new(None),
+        save_gen: Cell::new(0),
+    }
+}
+
+// ------------------------------------------------------------------ reading (off the main thread)
+
+struct ChangeRow {
+    path: PathBuf,
+    word: &'static str,
+    counts: Option<(u32, u32)>,
+}
+
+struct ChangesData {
+    root: Option<PathBuf>,
+    branch: String,
+    rows: Vec<ChangeRow>,
+    /// The selected file: its diff text, or why there's none.
+    diff: Option<(PathBuf, Result<String, String>)>,
+}
+
+/// Lines in a small text file (for a new file's count); None for big or binary ones.
+fn line_count(path: &Path) -> Option<u32> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > DIFF_MAX {
+        return None;
+    }
+    let text = String::from_utf8(std::fs::read(path).ok()?).ok()?;
+    Some(text.lines().count() as u32)
+}
+
+fn read_changes(dir: PathBuf, sel: Option<PathBuf>) -> ChangesData {
+    let Some(root) = files::repo_root(&dir) else {
+        return ChangesData { root: None, branch: String::new(), rows: vec![], diff: None };
+    };
+    let mut list = files::git_changes(&root).unwrap_or_default();
+    list.sort_by(|a, b| a.path.cmp(&b.path));
+    let stats = files::numstat(&root);
+    let rows: Vec<ChangeRow> = list
+        .into_iter()
+        .map(|c| {
+            let counts = stats.get(&c.path).copied().or_else(|| (c.word == "new").then(|| line_count(&c.path).map(|n| (n, 0))).flatten());
+            ChangeRow { path: c.path, word: c.word, counts }
+        })
+        .collect();
+    let pick = sel.filter(|s| rows.iter().any(|r| r.path == *s)).or_else(|| rows.first().map(|r| r.path.clone()));
+    let diff = pick.map(|p| {
+        let d = diff_of(&p, &root);
+        (p, d)
+    });
+    ChangesData { branch: plane_core::git_branch(&root.to_string_lossy()), root: Some(root), rows, diff }
+}
+
+fn diff_of(path: &Path, root: &Path) -> Result<String, String> {
+    let rel = path.strip_prefix(root).unwrap_or(path).to_string_lossy().into_owned();
+    let old = files::head_text(path).unwrap_or_default();
+    let new = match std::fs::metadata(path) {
+        Ok(m) if m.len() > DIFF_MAX => return Err("too big to show here".into()),
+        Ok(m) if m.is_file() => match String::from_utf8(std::fs::read(path).map_err(|e| e.to_string())?) {
+            Ok(t) => t,
+            Err(_) => return Err("not text (a picture or another binary file)".into()),
+        },
+        _ => String::new(), // deleted
+    };
+    if old == new {
+        return Err("no change in its text (its mode or name changed)".into());
+    }
+    let (text, _, _, _) = files::unified(&old, &new, &format!("a/{rel}"), &format!("b/{rel}"));
+    Ok(text)
+}
+
+struct EnvData {
+    git: Option<GitFacts>,
+    model: String,
+    version: String,
+    mode: String,
+}
+
+fn read_env(dir: PathBuf, transcript: Option<PathBuf>) -> EnvData {
+    let fact = |key: &str| transcript.as_deref().and_then(|t| files::last_string(t, key, |v| !v.is_empty() && !v.starts_with('<'))).unwrap_or_default();
+    EnvData { git: repo::git_facts(&dir), model: fact("model"), version: fact("version"), mode: fact("permissionMode") }
+}
+
+// ------------------------------------------------------------------ the app's side
+
+impl App {
+    pub(super) fn wire_panel(self: &Rc<Self>) {
+        let p = &self.panel;
+        for (v, b) in &p.rail_btns {
+            let v = *v;
+            let weak = Rc::downgrade(self);
+            b.connect_clicked(move |_| {
+                if let Some(app) = weak.upgrade() {
+                    // the view that shows folds the panel; another view opens it there
+                    let showing = app.panel_visible() && app.panel.view.get() == v;
+                    app.set_panel(!showing, Some(v));
+                }
+            });
+        }
+        let weak = Rc::downgrade(self);
+        p.close_btn.connect_clicked(move |_| {
+            if let Some(app) = weak.upgrade() {
+                app.set_panel(false, None);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        p.pop_btn.connect_clicked(move |_| {
+            if let Some(app) = weak.upgrade() {
+                if app.panel.popped.borrow().is_some() {
+                    app.dock_panel();
+                } else {
+                    app.pop_panel();
+                }
+            }
+        });
+        // its width: placed when the window first has a size, remembered after a drag
+        let weak = Rc::downgrade(self);
+        p.work.connect_notify_local(Some("max-position"), move |_, _| {
+            let weak = weak.clone();
+            // after this allocation is done, when the paned's width is the new one
+            glib::idle_add_local_once(move || {
+                if let Some(app) = weak.upgrade() {
+                    app.place_panel();
+                }
+            });
+        });
+        let weak = Rc::downgrade(self);
+        p.work.connect_notify_local(Some("position"), move |w, _| {
+            let Some(app) = weak.upgrade() else { return };
+            // GTK moves it too (a window resize, a minimum size): only a drag counts
+            if app.panel.placing.get() || !app.panel.dragging.get() || !app.panel.slot.is_visible() || w.width() <= 0 {
+                return;
+            }
+            let width = w.width() - w.position();
+            if width >= 200 && width != app.panel.width.get() {
+                app.panel.width.set(width);
+                app.save_panel_soon();
+            }
+        });
+        let drag = gtk::GestureDrag::new();
+        drag.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(self);
+        drag.connect_drag_begin(move |_, _, _| {
+            if let Some(app) = weak.upgrade() {
+                app.panel.dragging.set(true);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        drag.connect_drag_end(move |_, _, _| {
+            if let Some(app) = weak.upgrade() {
+                app.panel.dragging.set(false);
+            }
+        });
+        p.work.add_controller(drag);
+        // Tasks: a click unfolds a task's description
+        let weak = Rc::downgrade(self);
+        p.tasks_list.connect_row_activated(move |_, row| {
+            let Some(app) = weak.upgrade() else { return };
+            let id = row.widget_name().to_string();
+            {
+                let mut u = app.panel.unfolded.borrow_mut();
+                if !u.remove(&id) {
+                    u.insert(id);
+                }
+            }
+            app.refresh_panel(true);
+        });
+        // Changes: a click shows the diff, a double-click (or Enter, or Open) opens the file
+        let weak = Rc::downgrade(self);
+        p.ch_list.connect_row_selected(move |_, row| {
+            let Some(app) = weak.upgrade() else { return };
+            let Some(row) = row else { return };
+            let path = PathBuf::from(row.widget_name().as_str());
+            if app.panel.ch_sel.borrow().as_ref() != Some(&path) {
+                *app.panel.ch_sel.borrow_mut() = Some(path);
+                app.refresh_panel(true);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        p.ch_list.connect_row_activated(move |_, row| {
+            if let Some(app) = weak.upgrade() {
+                app.open_changed(PathBuf::from(row.widget_name().as_str()));
+            }
+        });
+        let weak = Rc::downgrade(self);
+        p.ch_open.connect_clicked(move |_| {
+            let Some(app) = weak.upgrade() else { return };
+            let sel = app.panel.ch_sel.borrow().clone();
+            if let Some(path) = sel {
+                app.open_changed(path);
+            }
+        });
+        // zoom: Ctrl + / Ctrl − / Ctrl 0 anywhere in the panel
+        let keys = gtk::EventControllerKey::new();
+        let weak = Rc::downgrade(self);
+        keys.connect_key_pressed(move |_, key, _, mods| {
+            let Some(app) = weak.upgrade() else { return glib::Propagation::Proceed };
+            if !mods.contains(gdk::ModifierType::CONTROL_MASK) {
+                return glib::Propagation::Proceed;
+            }
+            use gdk::Key as K;
+            let z = app.panel.zoom.get();
+            let new = match key {
+                K::plus | K::equal | K::KP_Add => z * 1.1,
+                K::minus | K::underscore | K::KP_Subtract => z / 1.1,
+                K::_0 | K::KP_0 => 1.0,
+                _ => return glib::Propagation::Proceed,
+            };
+            app.panel.zoom.set(new.clamp(0.6, 2.5));
+            app.apply_zoom();
+            app.save_panel_soon();
+            glib::Propagation::Stop
+        });
+        p.root.add_controller(keys);
+        // a popped-out panel closes with the window
+        let weak = Rc::downgrade(self);
+        self.window.connect_destroy(move |_| {
+            if let Some(app) = weak.upgrade() {
+                let w = app.panel.popped.borrow_mut().take();
+                if let Some(w) = w {
+                    w.destroy();
+                }
+            }
+        });
+        // read again while it shows
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local(std::time::Duration::from_millis(750), move || {
+            let Some(app) = weak.upgrade() else { return glib::ControlFlow::Break };
+            if app.panel_visible() {
+                let active = app.window.is_active() || app.panel.popped.borrow().as_ref().is_some_and(|w| w.is_active());
+                let every = app.panel.view.get().every() * if active { 1.0 } else { 3.0 };
+                if now() - app.panel.last_read.get() >= every {
+                    app.refresh_panel(false);
+                }
+            }
+            glib::ControlFlow::Continue
+        });
+        self.apply_zoom();
+        self.show_panel_state();
+    }
+
+    /// The panel shows: beside the tabs or in its own window.
+    pub(super) fn panel_visible(&self) -> bool {
+        self.panel.open.get()
+    }
+
+    /// Opens (`open`) or folds the panel, on `view` when given. Remembered.
+    pub(super) fn set_panel(self: &Rc<Self>, open: bool, view: Option<PView>) {
+        if let Some(v) = view {
+            self.panel.view.set(v);
+        }
+        self.panel.open.set(open);
+        if !open {
+            let w = self.panel.popped.borrow().clone();
+            if w.is_some() {
+                self.dock_panel(); // folding a popped-out panel puts it back, folded
+            }
+        }
+        self.show_panel_state();
+        self.save_panel_soon();
+        if open {
+            self.refresh_panel(true);
+            if let Some(w) = self.panel.popped.borrow().as_ref() {
+                w.present();
+            }
+        }
+    }
+
+    /// `t` in the sidebar.
+    pub(super) fn toggle_panel(self: &Rc<Self>) {
+        self.set_panel(!self.panel_visible(), None);
+    }
+
+    /// The rail's lit button, the header's title, the slot shown or not.
+    fn show_panel_state(&self) {
+        let p = &self.panel;
+        let (open, view) = (p.open.get(), p.view.get());
+        for (v, b) in &p.rail_btns {
+            if open && *v == view {
+                b.add_css_class("on");
+            } else {
+                b.remove_css_class("on");
+            }
+            b.set_tooltip_text(Some(&if open && *v == view { format!("{} · click to fold the panel", v.title()) } else { v.title().to_owned() }));
+        }
+        p.title.set_text(view.title());
+        p.stack.set_visible_child_name(view.key());
+        let popped = p.popped.borrow().is_some();
+        p.slot.set_visible(open && !popped);
+        if open && !popped {
+            self.place_panel();
+        }
+    }
+
+    /// Puts the handle where the remembered width says.
+    fn place_panel(&self) {
+        let p = &self.panel;
+        let total = p.work.width();
+        if total <= 0 || !p.slot.is_visible() {
+            return;
+        }
+        let width = p.width.get().clamp(220, (total - 320).max(220));
+        p.placing.set(true);
+        p.work.set_position(total - width);
+        p.placing.set(false);
+    }
+
+    fn pop_panel(self: &Rc<Self>) {
+        let p = &self.panel;
+        let win = gtk::Window::new();
+        win.set_title(Some("Plane · panel"));
+        win.set_default_size(p.width.get().max(420), self.window.height().max(560));
+        if let Some(a) = self.window.application() {
+            win.set_application(Some(&a));
+        }
+        for c in self.window.css_classes() {
+            win.add_css_class(&c);
+        }
+        p.slot.remove(&p.root);
+        win.set_child(Some(&p.root));
+        let weak = Rc::downgrade(self);
+        win.connect_close_request(move |_| {
+            if let Some(app) = weak.upgrade() {
+                if app.panel.popped.borrow().is_some() {
+                    app.dock_panel();
+                }
+            }
+            glib::Propagation::Proceed
+        });
+        *p.popped.borrow_mut() = Some(win.clone());
+        p.pop_btn.set_child(Some(&gtk::Image::from_icon_name(&icons::name("dock"))));
+        p.pop_btn.set_tooltip_text(Some("Put it back beside the tabs"));
+        self.show_panel_state();
+        win.present();
+    }
+
+    fn dock_panel(self: &Rc<Self>) {
+        let p = &self.panel;
+        let Some(win) = p.popped.borrow_mut().take() else { return };
+        win.set_child(None::<&gtk::Widget>);
+        p.slot.append(&p.root);
+        p.pop_btn.set_child(Some(&gtk::Image::from_icon_name(&icons::name("popout"))));
+        p.pop_btn.set_tooltip_text(Some("Pop out into a window of its own"));
+        win.close();
+        self.show_panel_state();
+    }
+
+    fn apply_zoom(&self) {
+        let z = self.panel.zoom.get();
+        self.panel.zoom_css.load_from_string(&format!(".panel-body {{ font-size: {z:.3}em; }}"));
+    }
+
+    /// Writes the panel's state to app.json a moment after the last change (a drag sends many).
+    fn save_panel_soon(self: &Rc<Self>) {
+        if std::env::var_os("PLANE_SHOT").is_some() {
+            return; // off-screen pictures don't change your saved choices
+        }
+        let gen = self.panel.save_gen.get().wrapping_add(1);
+        self.panel.save_gen.set(gen);
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local_once(std::time::Duration::from_millis(600), move || {
+            let Some(app) = weak.upgrade() else { return };
+            if app.panel.save_gen.get() != gen {
+                return;
+            }
+            let p = &app.panel;
+            let path = app_config_path();
+            let mut v = plane_core::read_json(&path).filter(Value::is_object).unwrap_or_else(|| json!({}));
+            v["panel"] = json!({ "open": p.open.get(), "view": p.view.get().key(), "width": p.width.get(), "zoom": (p.zoom.get() * 1000.0).round() / 1000.0 });
+            if let Err(e) = plane_core::write_json_atomic(&path, &v) {
+                app.say(&format!("couldn't remember the panel: {e}"), "warn");
+            }
+        });
+    }
+
+    /// Called by `follow`: the panel is about this now.
+    pub(super) fn panel_follow(self: &Rc<Self>, f: &Follow) {
+        let same = match (&*self.panel.follows.borrow(), f) {
+            (Some(Follow::Session(a)), Follow::Session(b)) => a == b,
+            (Some(Follow::Folder(a)), Follow::Folder(b)) => a.root == b.root && a.session == b.session,
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        *self.panel.follows.borrow_mut() = Some(f.clone());
+        *self.panel.ch_sel.borrow_mut() = None;
+        self.panel.unfolded.borrow_mut().clear();
+        self.refresh_panel(true);
+    }
+
+    /// What the panel is about: what it follows, else the session selected on the left.
+    fn panel_subject(&self) -> Option<Subject> {
+        let f = self.panel.follows.borrow().clone().or_else(|| {
+            self.current().filter(|i| i.kind == super::Kind::Session).map(|i| Follow::Session(py_str(pget(&i.obj, "id"))))
+        })?;
+        match f {
+            Follow::Session(id) => {
+                let s = self.session_obj(&id)?;
+                let (_, o) = self.session_origin(&s);
+                Some(Subject { root: o.root, name: o.name, session: Some(s) })
+            }
+            Follow::Folder(o) => {
+                let session = o.session.as_deref().and_then(|id| self.session_obj(id));
+                Some(Subject { root: o.root.clone(), name: o.name.clone(), session })
+            }
+        }
+    }
+
+    /// Reads the view that shows and draws it if anything changed. `force` reads now even
+    /// when a read is under way or it isn't time yet.
+    pub(super) fn refresh_panel(self: &Rc<Self>, force: bool) {
+        if !self.panel_visible() || (self.panel.reading.get() && !force) {
+            return;
+        }
+        self.panel.last_read.set(now());
+        let subject = self.panel_subject();
+        let caption = match &subject {
+            Some(s) => {
+                let project = self.project_label(&self.project_of(&s.root.to_string_lossy()));
+                if s.name.is_empty() || s.name == project { project } else { format!("{} · {project}", s.name) }
+            }
+            None => "nothing picked".into(),
+        };
+        self.panel.subject.set_text(&caption);
+        match self.panel.view.get() {
+            PView::Tasks => self.show_tasks(subject.as_ref()),
+            PView::Changes => {
+                let Some(s) = subject else {
+                    self.show_changes_none("Pick a session on the left, or a tab, to see what it changed.");
+                    return;
+                };
+                let sel = self.panel.ch_sel.borrow().clone();
+                self.panel.reading.set(true);
+                self.off_thread(
+                    move || read_changes(s.root, sel),
+                    |app, data| {
+                        app.panel.reading.set(false);
+                        app.show_changes(data);
+                    },
+                );
+            }
+            PView::Environment => {
+                let Some(s) = subject else {
+                    self.show_env(None, None);
+                    return;
+                };
+                let transcript = s.session.as_ref().map(|o| sval(o, "sessionId").to_owned()).filter(|id| !id.is_empty()).and_then(|id| {
+                    let main = format!("{id}.jsonl");
+                    files::transcripts(&self.env.claude, &id).into_iter().find(|p| p.file_name().is_some_and(|n| n.to_string_lossy() == main))
+                });
+                let dir = s.root.clone();
+                self.panel.reading.set(true);
+                self.off_thread(
+                    move || read_env(dir, transcript),
+                    move |app, data| {
+                        app.panel.reading.set(false);
+                        app.show_env(Some(&s), Some(data));
+                    },
+                );
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ Tasks
+
+    fn show_tasks(&self, subject: Option<&Subject>) {
+        let p = &self.panel;
+        let sid = subject.and_then(|s| s.session.as_ref()).map(|o| sval(o, "sessionId").to_owned()).unwrap_or_default();
+        let list = if sid.is_empty() { vec![] } else { tasks::read(&self.env.claude, &sid) };
+        let unfolded = p.unfolded.borrow().clone();
+        let print = format!("{sid}|{list:?}|{:?}", {
+            let mut u: Vec<_> = unfolded.iter().collect();
+            u.sort();
+            u
+        });
+        if p.shown.borrow().get(&PView::Tasks) == Some(&print) {
+            return;
+        }
+        p.shown.borrow_mut().insert(PView::Tasks, print);
+        p.tasks_list.remove_all();
+        let total = list.len();
+        let done = list.iter().filter(|t| t.status == Status::Completed).count();
+        p.tasks_level.set_visible(total > 0);
+        p.tasks_head.set_visible(total > 0);
+        let why = if subject.is_none() {
+            "Pick a session on the left, or a tab, to see its tasks."
+        } else if sid.is_empty() {
+            "This isn't a session: no tasks."
+        } else if total == 0 {
+            "No tasks yet. A session makes a list when a job has several steps."
+        } else {
+            ""
+        };
+        p.tasks_note.set_text(why);
+        p.tasks_note.set_visible(!why.is_empty());
+        if total > 0 {
+            p.tasks_level.set_max_value(total as f64);
+            p.tasks_level.set_value(done as f64);
+            let now_doing = list.iter().find(|t| t.status == Status::InProgress).map(|t| if t.active_form.is_empty() { t.subject.clone() } else { t.active_form.clone() });
+            let mut head = format!("{done} of {total} done");
+            if let Some(n) = now_doing {
+                head += &format!(" · now: {n}");
+            }
+            p.tasks_head.set_text(&head);
+        }
+        for t in &list {
+            p.tasks_list.append(&task_row(t, unfolded.contains(&t.id)));
+        }
+        // the rail says it too
+        if let Some((_, b)) = p.rail_btns.iter().find(|(v, _)| *v == PView::Tasks) {
+            let open = p.open.get() && p.view.get() == PView::Tasks;
+            let what = if total > 0 { format!("Tasks · {done} of {total} done") } else { "Tasks".into() };
+            b.set_tooltip_text(Some(&if open { format!("{what} · click to fold the panel") } else { what }));
+        }
+    }
+
+    // ------------------------------------------------------------------ Changes
+
+    fn show_changes_none(&self, why: &str) {
+        let p = &self.panel;
+        let print = format!("none|{why}");
+        if p.shown.borrow().get(&PView::Changes) == Some(&print) {
+            return;
+        }
+        p.shown.borrow_mut().insert(PView::Changes, print);
+        p.ch_list.remove_all();
+        p.ch_head.set_visible(false);
+        p.ch_note.set_text(why);
+        p.ch_note.set_visible(true);
+        p.ch_file.set_text("");
+        p.ch_open.set_sensitive(false);
+        p.ch_buf.set_text("");
+    }
+
+    fn show_changes(&self, data: ChangesData) {
+        let p = &self.panel;
+        let Some(root) = data.root.clone() else {
+            self.show_changes_none("Its folder isn't in a git repository, so there's nothing to compare with.");
+            return;
+        };
+        let rows_print: Vec<String> = data.rows.iter().map(|r| format!("{}:{}:{:?}", r.path.display(), r.word, r.counts)).collect();
+        let diff_print = data.diff.as_ref().map(|(p, d)| format!("{}:{}", p.display(), d.as_ref().map(|t| t.len()).unwrap_or(0)));
+        let print = format!("{}|{}|{rows_print:?}|{diff_print:?}|{}", root.display(), data.branch, data.diff.as_ref().map(|(_, d)| d.clone().unwrap_or_else(|e| e)).unwrap_or_default());
+        if p.shown.borrow().get(&PView::Changes) == Some(&print) {
+            return;
+        }
+        let same_list = p.shown.borrow().get(&PView::Changes).is_some_and(|old| old.starts_with(&format!("{}|{}|{rows_print:?}|", root.display(), data.branch)));
+        p.shown.borrow_mut().insert(PView::Changes, print);
+        let (added, removed) = data.rows.iter().filter_map(|r| r.counts).fold((0, 0), |(a, r), (x, y)| (a + x, r + y));
+        let n = data.rows.len();
+        let mut head = if n == 0 { "Nothing uncommitted".to_owned() } else { format!("{n} file{} changed · +{added} −{removed}", if n == 1 { "" } else { "s" }) };
+        if !data.branch.is_empty() {
+            head += &format!(" · {}", data.branch);
+        }
+        p.ch_head.set_text(&head);
+        p.ch_head.set_visible(true);
+        p.ch_note.set_visible(false);
+        let sel = data.diff.as_ref().map(|(p, _)| p.clone());
+        *p.ch_sel.borrow_mut() = sel.clone();
+        if !same_list {
+            p.ch_list.remove_all();
+            for r in &data.rows {
+                p.ch_list.append(&change_row(r, &root));
+            }
+        }
+        // select the shown file's row without asking for it again
+        let mut i = 0;
+        while let Some(row) = p.ch_list.row_at_index(i) {
+            if sel.as_ref().is_some_and(|s| row.widget_name().as_str() == s.to_string_lossy()) {
+                if p.ch_list.selected_row().as_ref() != Some(&row) {
+                    p.ch_list.select_row(Some(&row));
+                }
+                break;
+            }
+            i += 1;
+        }
+        match data.diff {
+            Some((path, d)) => {
+                let rel = path.strip_prefix(&root).unwrap_or(&path).to_string_lossy().into_owned();
+                p.ch_file.set_text(&rel);
+                p.ch_file.set_tooltip_text(Some(&tilde(&path.to_string_lossy(), &self.home)));
+                p.ch_open.set_sensitive(path.is_file());
+                let text = d.unwrap_or_else(|why| format!("({why})"));
+                if p.ch_buf.text(&p.ch_buf.start_iter(), &p.ch_buf.end_iter(), false) != text {
+                    p.ch_buf.set_text(&text);
+                }
+            }
+            None => {
+                p.ch_file.set_text("");
+                p.ch_open.set_sensitive(false);
+                p.ch_buf.set_text("");
+            }
+        }
+    }
+
+    fn open_changed(self: &Rc<Self>, path: PathBuf) {
+        if !path.is_file() {
+            self.say("it was deleted: nothing to open", "warn");
+            return;
+        }
+        let origin = self.panel_subject().map(|s| super::Origin { root: s.root, session: s.session.as_ref().map(|o| py_str(pget(o, "id"))), name: s.name });
+        self.open_file(&path, None, None, origin);
+    }
+
+    // ------------------------------------------------------------------ Environment
+
+    fn show_env(&self, subject: Option<&Subject>, data: Option<EnvData>) {
+        let p = &self.panel;
+        let mut sections: Vec<(&str, Vec<(&str, String)>)> = vec![];
+        if let Some(s) = subject {
+            if let Some(o) = &s.session {
+                let mut rows = vec![("name", s.name.clone()), ("state", session_state(o).to_owned())];
+                rows.push(("runs", if truthy(pget(o, "bg")) { "in the background, attached here".into() } else { "in its own window".into() }));
+                let started = num(pget(o, "startedAt")) / 1000.0;
+                if started > 0.0 {
+                    rows.push(("started", ago(started)));
+                }
+                if let Some(d) = &data {
+                    rows.push(("model", d.model.clone()));
+                    rows.push(("permissions", d.mode.clone()));
+                    rows.push(("Claude Code", d.version.clone()));
+                }
+                rows.push(("job", py_str(pget(o, "id"))));
+                rows.push(("session id", sval(o, "sessionId").to_owned()));
+                if pget(o, "pid").as_i64().unwrap_or(0) > 1 {
+                    rows.push(("pid", py_str(pget(o, "pid"))));
+                }
+                sections.push(("SESSION", rows));
+            }
+            let root_s = s.root.to_string_lossy().into_owned();
+            let mut rows = vec![("folder", tilde(&root_s, &self.home)), ("project", self.project_label(&self.project_of(&root_s)))];
+            match data.as_ref().and_then(|d| d.git.clone()) {
+                Some(g) => {
+                    let branch = if g.branch.is_empty() { "(no branch: a detached commit)".to_owned() } else { g.branch.clone() };
+                    rows.push(("branch", branch));
+                    if g.worktree {
+                        rows.push(("worktree", format!("yes, of {}", tilde(&repo::project_root(Path::new(&g.root)).to_string_lossy(), &self.home))));
+                    }
+                    if !g.upstream.is_empty() {
+                        let sync = match (g.ahead, g.behind) {
+                            (0, 0) => "up to date".to_owned(),
+                            (a, 0) => format!("{a} to push"),
+                            (0, b) => format!("{b} to pull"),
+                            (a, b) => format!("{a} to push, {b} to pull"),
+                        };
+                        rows.push(("upstream", format!("{} · {sync}", g.upstream)));
+                    }
+                    rows.push(("last commit", g.last_commit.clone()));
+                    rows.push(("uncommitted", if g.changed == 0 { "nothing".into() } else { format!("{} file{}", g.changed, if g.changed == 1 { "" } else { "s" }) }));
+                }
+                None if data.is_some() => rows.push(("git", "not a repository".into())),
+                None => {}
+            }
+            sections.push(("FOLDER", rows));
+        }
+        let enabled = match &*self.plugins.borrow() {
+            Some(Ok(list)) => {
+                let on: Vec<String> = list.iter().filter(|x| truthy(pget(x, "enabled"))).map(|x| sval(x, "name").to_owned()).collect();
+                if on.is_empty() { "none enabled".to_owned() } else { on.join(", ") }
+            }
+            Some(Err(_)) => "couldn't read them".into(),
+            None => "reading…".into(),
+        };
+        sections.push(("CLAUDE CODE", vec![("plugins", enabled), ("settings", tilde(&self.env.claude.join("settings.json").to_string_lossy(), &self.home))]));
+        let print = format!("{sections:?}|{}", subject.is_some());
+        if p.shown.borrow().get(&PView::Environment) == Some(&print) {
+            return;
+        }
+        p.shown.borrow_mut().insert(PView::Environment, print);
+        while let Some(c) = p.env_box.first_child() {
+            p.env_box.remove(&c);
+        }
+        if subject.is_none() {
+            p.env_box.append(&note("Pick a session on the left, or a tab, to see where it runs."));
+        }
+        // one grid for every section, so the values line up
+        let grid = gtk::Grid::new();
+        grid.set_column_spacing(12);
+        grid.set_row_spacing(3);
+        let mut y = 0;
+        for (heading, rows) in sections {
+            let h = label(heading, &["panel-heading"]);
+            h.set_xalign(0.0);
+            grid.attach(&h, 0, y, 2, 1);
+            y += 1;
+            for (k, v) in rows.into_iter().filter(|(_, v)| !v.is_empty()) {
+                let kl = label(k, &["panel-key"]);
+                kl.set_xalign(0.0);
+                kl.set_valign(gtk::Align::Start);
+                let vl = label(&v, &["panel-value"]);
+                vl.set_xalign(0.0);
+                vl.set_wrap(true);
+                vl.set_wrap_mode(pango::WrapMode::WordChar);
+                vl.set_hexpand(true);
+                vl.set_selectable(true); // copy any of it
+                if k == "state" {
+                    set_tone(&vl, match v.as_str() {
+                        "working" => "ok",
+                        "needs you" => "warn",
+                        "your turn" => "accent",
+                        "failed" => "bad",
+                        _ => "dim",
+                    });
+                }
+                grid.attach(&kl, 0, y, 1, 1);
+                grid.attach(&vl, 1, y, 1, 1);
+                y += 1;
+            }
+        }
+        p.env_box.append(&grid);
+    }
+
+    /// For the off-screen pictures: `panel:VIEW` opens it, `panel:pop` pops it out.
+    pub(super) fn panel_shot(self: &Rc<Self>, what: &str) {
+        match what {
+            "pop" => self.pop_panel(),
+            "off" => self.set_panel(false, None),
+            v => {
+                if let Some(v) = PView::from_key(v) {
+                    self.set_panel(true, Some(v));
+                }
+            }
+        }
+    }
+}
+
+fn task_row(t: &Task, unfolded: bool) -> gtk::ListBoxRow {
+    let row = gtk::ListBoxRow::new();
+    row.set_widget_name(&t.id);
+    let b = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let blocked = t.status == Status::Pending && !t.blocked_by.is_empty();
+    let (glyph, tone, word) = match t.status {
+        Status::Completed => ("✓", "ok", "done"),
+        Status::InProgress => ("◐", "accent", "in progress"),
+        Status::Pending if blocked => ("⊘", "warn", "waiting"),
+        Status::Pending => ("○", "dim", "to do"),
+    };
+    let g = label(glyph, &["task-glyph"]);
+    set_tone(&g, tone);
+    g.set_valign(gtk::Align::Start);
+    g.set_tooltip_text(Some(word));
+    let col = gtk::Box::new(gtk::Orientation::Vertical, 1);
+    col.set_hexpand(true);
+    let name = label(&t.subject, &["task-name"]);
+    name.set_xalign(0.0);
+    name.set_wrap(true);
+    name.set_wrap_mode(pango::WrapMode::WordChar);
+    col.append(&name);
+    let caption = match t.status {
+        Status::InProgress if !t.active_form.is_empty() => t.active_form.clone(),
+        _ if blocked => format!("waits for {}", t.blocked_by.iter().map(|b| format!("#{b}")).collect::<Vec<_>>().join(", ")),
+        _ => String::new(),
+    };
+    if !caption.is_empty() {
+        let c = label(&caption, &["task-caption"]);
+        c.set_xalign(0.0);
+        c.set_wrap(true);
+        if t.status == Status::InProgress {
+            set_tone(&c, "accent");
+        }
+        col.append(&c);
+    }
+    if unfolded && !t.description.is_empty() {
+        let d = label(&t.description, &["task-desc"]);
+        d.set_xalign(0.0);
+        d.set_wrap(true);
+        d.set_wrap_mode(pango::WrapMode::WordChar);
+        d.set_selectable(true);
+        col.append(&d);
+    }
+    let id = label(&format!("#{}", t.id), &["task-id"]);
+    id.set_valign(gtk::Align::Start);
+    b.append(&g);
+    b.append(&col);
+    b.append(&id);
+    row.set_child(Some(&b));
+    if t.status == Status::Completed {
+        row.add_css_class("done");
+    }
+    if !t.description.is_empty() {
+        row.set_tooltip_text(Some(if unfolded { "Click to fold the description" } else { "Click for the description" }));
+        clickable(&row);
+    } else {
+        row.set_activatable(false);
+    }
+    row
+}
+
+fn change_row(r: &ChangeRow, root: &Path) -> gtk::ListBoxRow {
+    let row = gtk::ListBoxRow::new();
+    row.set_widget_name(&r.path.to_string_lossy());
+    let b = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let (letter, tone) = match r.word {
+        "new" => ("A", "ok"),
+        "deleted" => ("D", "bad"),
+        "renamed" => ("R", "accent"),
+        "conflict" => ("U", "warn"),
+        _ => ("M", "warn"),
+    };
+    let w = label(letter, &["change-word"]);
+    set_tone(&w, tone);
+    w.set_tooltip_text(Some(r.word));
+    let rel = r.path.strip_prefix(root).unwrap_or(&r.path).to_string_lossy().into_owned();
+    let (dir, file) = match rel.rsplit_once('/') {
+        Some((d, f)) => (format!("{d}/"), f.to_owned()),
+        None => (String::new(), rel.clone()),
+    };
+    let name = label(&file, &["change-file"]);
+    let d = label(&dir, &["change-dir"]);
+    d.set_hexpand(true);
+    d.set_xalign(0.0);
+    d.set_ellipsize(pango::EllipsizeMode::Start);
+    b.append(&w);
+    b.append(&name);
+    b.append(&d);
+    if let Some((a, x)) = r.counts {
+        let plus = label(&format!("+{a}"), &["change-count"]);
+        set_tone(&plus, "ok");
+        let minus = label(&format!("−{x}"), &["change-count"]);
+        set_tone(&minus, "bad");
+        b.append(&plus);
+        b.append(&minus);
+    }
+    row.set_child(Some(&b));
+    row.set_tooltip_text(Some(&format!("{rel} · {} · double-click to open", r.word)));
+    clickable(&row);
+    row
+}

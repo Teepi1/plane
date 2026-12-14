@@ -12,6 +12,7 @@ pub mod folders;
 pub mod hypr;
 pub mod ledger;
 pub mod repo;
+pub mod tasks;
 pub mod snapshot;
 pub mod state;
 

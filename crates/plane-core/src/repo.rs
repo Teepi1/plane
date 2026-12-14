@@ -47,6 +47,55 @@ pub fn project_name(root: &Path, home: &Path) -> String {
     root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| root.to_string_lossy().into_owned())
 }
 
+/// What the Environment panel says about a folder's repository. Strings are empty and
+/// numbers zero where git has nothing to say (no upstream, no commits).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GitFacts {
+    pub root: String,
+    pub branch: String,
+    /// "a1b2c3d Fix the thing (2 hours ago)".
+    pub last_commit: String,
+    pub upstream: String,
+    pub ahead: u32,
+    pub behind: u32,
+    /// Files `git status` lists.
+    pub changed: usize,
+    /// The folder is a linked worktree (not the repository's main checkout).
+    pub worktree: bool,
+}
+
+/// Facts about `dir`'s repository, or None when it isn't in one. Runs git a few times:
+/// call it off the main thread.
+pub fn git_facts(dir: &Path) -> Option<GitFacts> {
+    use crate::files::git;
+    let line = |args: &[&str]| git(dir, args).map(|o| String::from_utf8_lossy(&o).trim().to_owned()).unwrap_or_default();
+    let root = line(&["rev-parse", "--show-toplevel"]);
+    if root.is_empty() {
+        return None;
+    }
+    let git_dir = line(&["rev-parse", "--absolute-git-dir"]);
+    let common = line(&["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+    let upstream = line(&["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"]);
+    let (mut ahead, mut behind) = (0, 0);
+    if !upstream.is_empty() {
+        let counts = line(&["rev-list", "--left-right", "--count", "@{upstream}...HEAD"]);
+        let mut it = counts.split_whitespace().map(|n| n.parse().unwrap_or(0));
+        behind = it.next().unwrap_or(0);
+        ahead = it.next().unwrap_or(0);
+    }
+    let changed = crate::files::git_changes(dir).map(|c| c.len()).unwrap_or(0);
+    Some(GitFacts {
+        branch: line(&["branch", "--show-current"]),
+        last_commit: line(&["log", "-1", "--format=%h %s (%cr)"]),
+        upstream,
+        ahead,
+        behind,
+        changed,
+        worktree: !git_dir.is_empty() && !common.is_empty() && git_dir != common,
+        root,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -104,5 +153,25 @@ mod tests {
         assert_eq!(project_root(&d.join("notes")), d.join("notes"));
         assert_eq!(project_name(&d.join("notes"), Path::new("/home/x")), "notes");
         assert_eq!(project_name(Path::new("/home/x"), Path::new("/home/x")), "~");
+    }
+    #[test]
+    fn git_facts_of_a_worktree() {
+        let base = std::env::temp_dir().join(format!("plane-facts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let main = base.join("main");
+        std::fs::create_dir_all(&main).unwrap();
+        let run = |dir: &Path, args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap().status.success(), "{args:?}");
+        run(&main, &["init", "-q", "-b", "main"]);
+        run(&main, &["-c", "user.email=a@example.com", "-c", "user.name=a", "commit", "-q", "--allow-empty", "-m", "first"]);
+        let wt = base.join("wt");
+        run(&main, &["worktree", "add", "-q", "-b", "side", wt.to_str().unwrap()]);
+        std::fs::write(wt.join("new.txt"), "x").unwrap();
+        let f = git_facts(&wt).unwrap();
+        assert_eq!(f.branch, "side");
+        assert!(f.worktree);
+        assert_eq!(f.changed, 1);
+        assert!(f.last_commit.contains("first"));
+        assert!(!git_facts(&main).unwrap().worktree);
+        assert!(git_facts(&base).is_none() || git_facts(&base).unwrap().root != base.to_string_lossy());
     }
 }

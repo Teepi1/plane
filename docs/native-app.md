@@ -85,7 +85,8 @@ to `plane-next open` make it feel like the kitty version.
 
 ## Using it
 
-The window has a **sidebar** on the left and **tabs** on the right.
+The window has a **sidebar** on the left, **tabs** in the middle and a **panel** on the
+right, as in the Claude desktop app.
 
 The top of the sidebar is a nav, laid out like the Claude desktop app's:
 
@@ -187,6 +188,27 @@ Groups fold like the sidebar sections. Things you can do there:
   - A file with unsaved changes can't be renamed.
   - Trash asks first, and the file can be restored from the trash.
 
+### The right panel
+
+The panel shows what the session you're looking at is doing. It follows the session you
+picked on the left, or the tab in front.
+
+| View | Shows |
+|---|---|
+| **Tasks** | The session's task list as it works through it: done, in progress (with what it's doing now), waiting on another task, to do. Click a task for its description. |
+| **Changes** | What isn't committed in its folder, with lines added and removed. Click a file for its diff; double-click it (or **Open**) to edit it in a tab. |
+| **Environment** | Where and how it runs: its state, model, permission mode and Claude Code version; its folder, project, branch, worktree, upstream and last commit; your enabled plugins. Every value can be selected and copied. |
+
+- **The rail** at the window's right edge has a button for each view. A view's button
+  opens the panel there; the lit one folds it away. `t` in the sidebar does the same.
+- **Width:** drag the handle between the tabs and the panel. The width is remembered.
+- **Pop out:** the arrow in the panel's header moves it into a window of its own (for a
+  second screen, say). The same button, or closing that window, puts it back.
+- **Zoom:** Ctrl + and Ctrl − make its text bigger and smaller, Ctrl 0 resets it.
+
+It reads the files Claude Code keeps (`~/.claude/tasks/`, the transcript's last lines)
+and runs `git status` and `git diff` while it shows. It writes nothing.
+
 ### Opening and editing files
 
 **Click a file path** in a session's terminal (a hover says "Click to open in Plane") to
@@ -214,6 +236,7 @@ Keys apply only while the sidebar has focus, so a terminal never loses a key to 
 | ← → | fold / show a section or project |
 | n | new session (on a project: there; in Files: new file) |
 | e | enable / disable a plugin |
+| t | show / fold the right panel |
 | x, p | close, pause |
 | f, Esc | Files, back to Sessions |
 | / or Ctrl+P | find a file |
@@ -225,7 +248,7 @@ Keys apply only while the sidebar has focus, so a terminal never loses a key to 
 
 | Path | What it is |
 |---|---|
-| `~/.config/plane/app.json` | Folded sections, projects and Files groups. Written only when you fold one. |
+| `~/.config/plane/app.json` | Folded sections, projects and Files groups, and the panel's view, width and zoom. Written only when you change one. |
 | `~/.config/plane/theme.css` | Colors as `@define-color` lines, watched for changes. Optional: built-in colors are used without it. The author's machine fills it from a Noctalia template. |
 | `$XDG_RUNTIME_DIR/plane-next-*` | The control socket, the editor's color scheme and the status icons, written at start. |
 
@@ -239,7 +262,7 @@ in a throwaway runtime folder, so the app on your screen is never touched:
 
 | Script | Checks |
 |---|---|
-| `tools/shot.sh OUT.png [KEYS…]` | Saves a picture; keys drive it (see `shot.rs` and the `shot::arm` call in `app.rs`). `handoffs` and `plugins` switch views. `CHROME` names the browser. |
+| `tools/shot.sh OUT.png [KEYS…]` | Saves a picture; keys drive it (see `shot.rs` and the `shot::arm` call in `app.rs`). `handoffs` and `plugins` switch views; `panel:tasks` (or `changes`, `environment`, `pop`, `off`) drives the panel. `CHROME` names the browser. |
 | `tools/demo_home.sh DIR` | Builds a made-up home to picture: projects, sessions in every state, handoffs, plugins. Run the app with `HOME=DIR/home PATH=DIR/bin:$PATH`. |
 | `tools/editor_check.sh DIR` | Outside edits, conflicts, refused saves. |
 | `tools/files_ops_check.sh DIR` | New, rename, trash, the live tree, find a file. |
@@ -252,8 +275,7 @@ To picture an animation part-way through, set `GTK_SLOWDOWN=8`.
 
 ## Not done yet
 
-- A right panel like the Claude desktop app's: tasks, changes, files, a preview of HTML,
-  markdown and images, the environment. It resizes, folds and pops out.
+- The panel's Preview view (HTML, markdown, images, a local dev server) and Plan view.
 - A chat view of a session, scrollable and easy to copy from, with the terminal a click
   away.
 - Switching over from the kitty version (hooks, status line, `plane` command, notifications).
