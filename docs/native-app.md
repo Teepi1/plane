@@ -87,10 +87,31 @@ to `plane-next open` make it feel like the kitty version.
 
 The window has a **sidebar** on the left and **tabs** on the right.
 
+The top of the sidebar is a nav, laid out like the Claude desktop app's:
+
+| Entry | Shows |
+|---|---|
+| **+ New session** (`n`) | Starts a session: pick a folder, name it, give it a first message. |
+| **Sessions** | Running sessions by project, then paused ones and those in other windows. |
+| **Handoffs** | The handoff queue. |
+| **Plugins** | Your installed Claude Code plugins. |
+| **Files** (`f`) | The files of the session you picked. |
+
+The counts beside them are running sessions (warm while one needs you), queued handoffs
+and enabled plugins. Esc goes back to Sessions.
+
 ### Sessions
 
-The sidebar's **Sessions** view lists the same sections as the kitty sidebar: Cut off by a
-crash, Sessions, Paused, In other windows and Handoffs.
+The **Sessions** view lists these sections: Cut off by a crash, Active, Paused and In
+other windows.
+- **Active** groups running sessions by project, as Claude's sidebar does. A project is
+  the git repository a session works in. A session in a worktree is listed under the
+  repository it came from. A folder outside any repository is its own project. The
+  project used most recently is first.
+- **Projects:** click a project (or press ← / →) to fold it; folded projects are
+  remembered. `n` on a project, or right-click › *New session here…*, starts a session in
+  it, skipping the folder question.
+- **Paused** and **In other windows** name each session's project at the end of its row.
 - **Headings:** each section has a heading row with its count. Click it (or press ← / →)
   to fold or show the section. Folded sections are remembered.
 - **Status icons:** each row's icon on the left gives its state.
@@ -107,16 +128,19 @@ crash, Sessions, Paused, In other windows and Handoffs.
 
 Hover an icon for the state in words; the details panel under the list says it too. The
 counts at the top ("1 needs you", "2 your turn") are buttons: each click selects the next
-session in that state.
+session in that state, opening its project if it's folded.
 
 To act on a row:
 - Click a session to open it in a tab, or double-click a handoff to start it.
 - Right-click any row for everything you can do with it.
-- Use **+ New** to start a session.
+- Use **+ New session** to start a session.
 
-**Handoff folders.** Handoffs are listed as a tree, as in the kitty sidebar: each
-project, then its folders, then its handoffs that aren't in a folder. A folder is listed
-only while it holds a handoff.
+### Handoffs
+
+The **Handoffs** view lists the queue as a tree, as in the kitty sidebar: each project,
+then its folders, then its handoffs that aren't in a folder. A folder is listed only while
+it holds a handoff. Double-click a handoff (or press Enter) to start it; `v` reads its
+prompt and `x` discards it (`u` brings it back).
 - Click a project or folder, or press Enter or →, to open it. ← closes it, or steps up
   from a handoff to its folder. Which rows are open is remembered in
   `~/.cache/plane/tree.json`, which both versions share.
@@ -129,6 +153,18 @@ only while it holds a handoff.
   there too. Renaming it to the name of another folder merges the two.
 - The folders are the kitty version's `~/.local/share/plane/folders.json`, and
   `plane handoff add --folder F` files a new handoff as it's queued.
+
+### Plugins
+
+The **Plugins** view lists what `claude plugin list` reports: enabled plugins first (a
+filled dot), then disabled ones (an empty dot, dimmed), each with its version and
+marketplace. The details panel shows the plugin's description from its manifest.
+- `e` (or right-click) enables or disables the selected plugin with `claude plugin
+  enable|disable`. Sessions started after that pick up the change.
+- Enter, a double-click or `f` opens the plugin's folder in Files.
+- `r` reads the list again.
+
+Installing and removing plugins stays with `/plugin` in a session.
 
 ### Files
 
@@ -175,8 +211,9 @@ Keys apply only while the sidebar has focus, so a terminal never loses a key to 
 | Key | Does |
 |---|---|
 | ↑ ↓ / j k, Enter | move, open |
-| ← → | fold / show a section |
-| n | new session (in Files: new file) |
+| ← → | fold / show a section or project |
+| n | new session (on a project: there; in Files: new file) |
+| e | enable / disable a plugin |
 | x, p | close, pause |
 | f, Esc | Files, back to Sessions |
 | / or Ctrl+P | find a file |
@@ -188,7 +225,7 @@ Keys apply only while the sidebar has focus, so a terminal never loses a key to 
 
 | Path | What it is |
 |---|---|
-| `~/.config/plane/app.json` | Folded sections and Files groups. Written only when you fold one. |
+| `~/.config/plane/app.json` | Folded sections, projects and Files groups. Written only when you fold one. |
 | `~/.config/plane/theme.css` | Colors as `@define-color` lines, watched for changes. Optional: built-in colors are used without it. The author's machine fills it from a Noctalia template. |
 | `$XDG_RUNTIME_DIR/plane-next-*` | The control socket, the editor's color scheme and the status icons, written at start. |
 
@@ -202,7 +239,8 @@ in a throwaway runtime folder, so the app on your screen is never touched:
 
 | Script | Checks |
 |---|---|
-| `tools/shot.sh OUT.png [KEYS…]` | Saves a picture; keys drive it (see `shot.rs` and the `shot::arm` call in `app.rs`). |
+| `tools/shot.sh OUT.png [KEYS…]` | Saves a picture; keys drive it (see `shot.rs` and the `shot::arm` call in `app.rs`). `handoffs` and `plugins` switch views. `CHROME` names the browser. |
+| `tools/demo_home.sh DIR` | Builds a made-up home to picture: projects, sessions in every state, handoffs, plugins. Run the app with `HOME=DIR/home PATH=DIR/bin:$PATH`. |
 | `tools/editor_check.sh DIR` | Outside edits, conflicts, refused saves. |
 | `tools/files_ops_check.sh DIR` | New, rename, trash, the live tree, find a file. |
 | `tools/click_check.sh DIR` | A real mouse click on a path in a session tab (headless Chrome). |
@@ -214,5 +252,9 @@ To picture an animation part-way through, set `GTK_SLOWDOWN=8`.
 
 ## Not done yet
 
+- A right panel like the Claude desktop app's: tasks, changes, files, a preview of HTML,
+  markdown and images, the environment. It resizes, folds and pops out.
+- A chat view of a session, scrollable and easy to copy from, with the terminal a click
+  away.
 - Switching over from the kitty version (hooks, status line, `plane` command, notifications).
-- The agents board, plain shell tabs and split panes.
+- Plain shell tabs and split panes.

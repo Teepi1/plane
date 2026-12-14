@@ -1,4 +1,4 @@
-//! The status icons in the list: one small picture per state, so a row needs no state word
+//! The status icons in the list (and the nav's icons): one small picture per state, so a row needs no state word
 //! and the name gets the room. Each is a one-color "symbolic" SVG, so GTK paints it in the
 //! row's CSS color (the theme's green, warm, accent or dim) and it follows a theme switch.
 //! Each state has its own shape too, so color is never the only sign.
@@ -28,6 +28,11 @@ const ICONS: &[(&str, &str)] = &[
     ("ready", r#"<path d="M1.5 7.1h9.4L7.4 3.6l1.3-1.3L14.4 8l-5.7 5.7-1.3-1.3 3.5-3.5H1.5z"/>"#),
     // a handoff still being written: an hourglass
     ("waiting", r#"<path d="M3.5 1h9v1.6h-1v1.6c0 1.3-.7 2.5-1.8 3.2L8.9 8l.8.6c1.1.7 1.8 1.9 1.8 3.2v1.6h1V15h-9v-1.6h1v-1.6c0-1.3.7-2.5 1.8-3.2L7.1 8l-.8-.6C5.2 6.7 4.5 5.5 4.5 4.2V2.6h-1zm2.6 1.6v1.6c0 .8.4 1.5 1 1.9L8 6.7l.9-.6c.6-.4 1-1.1 1-1.9V2.6z"/>"#),
+    // the nav: + New session, Sessions (stacked rows), Plugins (a puzzle piece), Files (a folder)
+    ("new", r#"<path d="M7.1 2h1.8v5.1H14v1.8H8.9V14H7.1V8.9H2V7.1h5.1z"/>"#),
+    ("sessions", r#"<path fill-rule="evenodd" d="M2.5 2h11A1.5 1.5 0 0 1 15 3.5v2A1.5 1.5 0 0 1 13.5 7h-11A1.5 1.5 0 0 1 1 5.5v-2A1.5 1.5 0 0 1 2.5 2zm0 1.4a.1.1 0 0 0-.1.1v2a.1.1 0 0 0 .1.1h11a.1.1 0 0 0 .1-.1v-2a.1.1 0 0 0-.1-.1zM2.5 9h11a1.5 1.5 0 0 1 1.5 1.5v2a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 1 12.5v-2A1.5 1.5 0 0 1 2.5 9zm0 1.4a.1.1 0 0 0-.1.1v2a.1.1 0 0 0 .1.1h11a.1.1 0 0 0 .1-.1v-2a.1.1 0 0 0-.1-.1z"/><path d="M3.5 4h3v1h-3zM3.5 11h3v1h-3z"/>"#),
+    ("plugins", r#"<path fill-rule="evenodd" d="M6.5 1a2 2 0 0 1 2 2v.5H11a1 1 0 0 1 1 1V7h.5a2 2 0 1 1 0 4H12v2.5a1 1 0 0 1-1 1H8.3v-.8a1.3 1.3 0 0 0-2.6 0v.8H3a1 1 0 0 1-1-1v-2.7h.8a1.3 1.3 0 0 0 0-2.6H2V4.5a1 1 0 0 1 1-1h1.5V3a2 2 0 0 1 2-2zm0 1.4a.6.6 0 0 0-.6.6v1.9H3.4v1.4a2.7 2.7 0 0 1 0 5.4v.9h1a2.7 2.7 0 0 1 5.2 0h1V9.6h1.9a.6.6 0 1 0 0-1.2h-1.9V4.9H7.1V3a.6.6 0 0 0-.6-.6z"/>"#),
+    ("folder", r#"<path fill-rule="evenodd" d="M1 3.5A1.5 1.5 0 0 1 2.5 2h3.6l1.6 1.6h5.8A1.5 1.5 0 0 1 15 5.1v7.4a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 1 12.5zm1.5-.1a.1.1 0 0 0-.1.1v9a.1.1 0 0 0 .1.1h11a.1.1 0 0 0 .1-.1V5.1a.1.1 0 0 0-.1-.1H7.1L5.5 3.4z"/>"#),
 ];
 
 /// The icon theme name for a state icon.

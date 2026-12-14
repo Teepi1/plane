@@ -28,15 +28,19 @@ use crate::{icons, term, theme};
 use plane_core::files;
 use plane_core::folders::{self, Node};
 
-/// How far each level of the handoff tree is set in (px).
+mod groups;
+mod nav;
+mod plugins;
+
+use nav::View;
+
+/// How far each level of the handoff and project trees is set in (px).
 const TREE_INDENT: i32 = 14;
 /// Sessions kept attached in tabs at once. Each `claude attach` holds about 150 MB, so
 /// opening one more reuses the tab you looked at longest ago.
 const MAX_ATTACHED: usize = 4;
 /// A click on a row that moved this recently is refused (seconds).
 const MOVED_GUARD: f64 = 0.7;
-/// How long the switcher takes to make room for Files, or give it back (ms).
-const SWITCH_MS: u32 = 240;
 /// Messages stay this long (seconds).
 const MESSAGE_SECS: f64 = 6.0;
 
@@ -47,31 +51,34 @@ enum Section {
     Paused,
     Windows,
     Handoffs,
+    Plugins,
 }
 
 impl Section {
-    const ALL: [Section; 5] = [Section::Lost, Section::Sessions, Section::Paused, Section::Windows, Section::Handoffs];
+    const ALL: [Section; 6] = [Section::Lost, Section::Sessions, Section::Paused, Section::Windows, Section::Handoffs, Section::Plugins];
 
     fn title(self) -> &'static str {
         match self {
             Section::Lost => "Cut off by a crash",
-            Section::Sessions => "Sessions",
+            Section::Sessions => "Active",
             Section::Paused => "Paused",
             Section::Windows => "In other windows",
             Section::Handoffs => "Handoffs",
+            Section::Plugins => "Plugins",
         }
     }
     /// The short dim words beside the title: what the rows in it are.
     fn caption(self) -> &'static str {
         match self {
             Section::Lost => "resume or close",
-            Section::Sessions => "running",
+            Section::Sessions => "running, by project",
             Section::Paused => "open to continue",
             Section::Windows => "click to go there",
             Section::Handoffs => "waiting to start",
+            Section::Plugins => "installed",
         }
     }
-    /// Its name in `app.json`'s "collapsed" list.
+    /// Its name in `app.json`'s "collapsed" list (Sessions keeps its old name there).
     fn key(self) -> String {
         format!("{self:?}")
     }
@@ -104,15 +111,6 @@ fn clickable(w: &impl IsA<gtk::Widget>) {
     w.set_cursor_from_name(Some("pointer"));
 }
 
-/// + New at `p` of its size (0..1): squashed sideways, faded, and its gap closing with it.
-fn squish(slot: &gtk::Fixed, btn: &gtk::Button, p: f64) {
-    let p = p.clamp(0.0, 1.0);
-    let s = p.max(0.001) as f32; // a zero scale can't be laid out
-    slot.set_child_transform(btn, Some(&gtk::gsk::Transform::new().scale(s, 1.0)));
-    btn.set_opacity(p.sqrt());
-    slot.set_margin_start((6.0 * p).round() as i32);
-}
-
 /// A short press look on a row (the list takes the click itself, so `:active` never shows).
 fn flash_pressed(w: &impl IsA<gtk::Widget>) {
     let w = w.clone().upcast::<gtk::Widget>();
@@ -131,6 +129,10 @@ enum Kind {
     Project,
     /// One of a project's handoff folders.
     Folder,
+    /// A project in the Active section (a git repository): click to open or close it.
+    Repo,
+    /// An installed Claude Code plugin (the Plugins view).
+    Plugin,
     Note,
 }
 
@@ -221,15 +223,18 @@ pub struct App {
     sidebar: gtk::Box,
     needs_btn: gtk::Button,
     turn_btn: gtk::Button,
-    switch_sessions: gtk::ToggleButton,
-    switch_files: gtk::ToggleButton,
-    new_btn: gtk::Button,
-    new_slot: gtk::Fixed,
-    /// How much of + New shows (1 on Sessions, 0 on Files), and the animation moving it.
-    new_shown: Rc<Cell<f64>>,
-    new_anim: Rc<RefCell<Option<gtk::TickCallbackId>>>,
-    /// The switcher is being set from code: its toggles aren't clicks.
+    /// + New session, the views (Sessions, Handoffs, Plugins) and Files.
+    nav: nav::Nav,
+    /// What the list shows, and the row last selected in each view.
+    view: Cell<View>,
+    view_sel: RefCell<HashMap<View, String>>,
+    /// The nav is being set from code: its toggles aren't clicks.
     switching: Cell<bool>,
+    /// Installed plugins once read (or why not), and a read under way.
+    plugins: RefCell<Option<Result<Vec<Value>, String>>>,
+    plugins_loading: Cell<bool>,
+    /// The project (git repository) of each session folder seen.
+    repo_cache: RefCell<HashMap<String, String>>,
     /// The selection fell on a heading only because nothing else was listed yet.
     auto_head: Cell<bool>,
     help: gtk::Widget,
@@ -465,41 +470,9 @@ impl App {
         usage_note.set_visible(false);
         sidebar.append(&usage_note);
 
-        // Sessions | Files, side by side, and a new session
-        let switch_row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        switch_row.add_css_class("switch-row");
-        let views = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        views.add_css_class("linked");
-        views.add_css_class("switcher");
-        views.set_homogeneous(true);
-        views.set_hexpand(true);
-        let switch_sessions = gtk::ToggleButton::with_label("Sessions");
-        switch_sessions.set_tooltip_text(Some("Your sessions and handoffs (Esc)"));
-        let switch_files = gtk::ToggleButton::with_label("Files");
-        switch_files.set_tooltip_text(Some("The files of the session you picked (f)"));
-        switch_files.set_group(Some(&switch_sessions));
-        switch_sessions.set_active(true);
-        let new_btn = gtk::Button::with_label("+ New");
-        new_btn.add_css_class("new");
-        new_btn.set_tooltip_text(Some("Start a new session (n)"));
-        for b in [switch_sessions.upcast_ref::<gtk::Button>(), switch_files.upcast_ref(), &new_btn] {
-            b.set_focus_on_click(false);
-            clickable(b);
-        }
-        views.append(&switch_sessions);
-        views.append(&switch_files);
-        // On Files, + New squishes away to nothing while Sessions | Files widen into its room;
-        // on Sessions it grows back (`animate_new`). A Fixed lays it out with a scale, and
-        // its width follows the scale, so the switcher takes the room frame by frame.
-        let new_slot = gtk::Fixed::new();
-        new_slot.put(&new_btn, 0.0, 0.0);
-        new_slot.set_margin_start(6);
-        // GtkFixed clips its children by default, which cut the top off the hover lift; the
-        // squish never draws outside it, so nothing needs clipping
-        new_slot.set_overflow(gtk::Overflow::Visible);
-        switch_row.append(&views);
-        switch_row.append(&new_slot);
-        sidebar.append(&switch_row);
+        // the nav, as in Claude's sidebar: + New session, then what the list shows, and Files
+        let (nav_box, nav) = nav::build();
+        sidebar.append(&nav_box);
 
         let stack = gtk::Stack::new();
         stack.set_vexpand(true);
@@ -673,7 +646,7 @@ impl App {
         inner.set_vexpand(true);
         let big = gtk::Label::new(Some("No session open"));
         big.add_css_class("big");
-        let small = gtk::Label::new(Some("Click a session on the left to open it, or + New to start one."));
+        let small = gtk::Label::new(Some("Click a session on the left to open it, or + New session to start one."));
         let small2 = gtk::Label::new(Some("Click a file path in a session, or open Files, to edit a file."));
         inner.append(&big);
         inner.append(&small);
@@ -701,13 +674,13 @@ impl App {
             sidebar,
             needs_btn,
             turn_btn,
-            switch_sessions,
-            switch_files,
-            new_btn,
-            new_slot,
-            new_shown: Rc::new(Cell::new(1.0)),
-            new_anim: Rc::default(),
+            nav,
+            view: Cell::new(View::Sessions),
+            view_sel: RefCell::new(HashMap::new()),
             switching: Cell::new(false),
+            plugins: RefCell::new(None),
+            plugins_loading: Cell::new(false),
+            repo_cache: RefCell::new(HashMap::new()),
             auto_head: Cell::new(false),
             help,
             collapsed: RefCell::new(load_collapsed()),
@@ -788,6 +761,7 @@ impl App {
             commands,
         });
         app.wire(&confirm_no);
+        app.load_plugins(false); // for the nav's count; the view reads the same list
         app.sync();
         app.window.present();
         app.list.grab_focus();
@@ -819,9 +793,13 @@ impl App {
                     ed.shot_command(cmd);
                 }
             } else if name == "files" {
-                app.switch_files.set_active(true);
+                app.nav.files.button.set_active(true);
             } else if name == "sessions" {
-                app.switch_sessions.set_active(true);
+                app.nav.sessions.button.set_active(true);
+            } else if name == "handoffs" {
+                app.nav.handoffs.button.set_active(true);
+            } else if name == "plugins" {
+                app.nav.plugins.button.set_active(true);
             } else if let Some(text) = name.strip_prefix("find:") {
                 app.find_a_file();
                 app.fp_search.set_text(&text.replace('_', " "));
@@ -868,7 +846,7 @@ impl App {
                 }
             } else if let Some(out) = name.strip_prefix("where-new:") {
                 // the middle of + New, in window pixels (for a real pointer to go to)
-                if let Some(b) = app.new_btn.compute_bounds(&app.window) {
+                if let Some(b) = app.nav.new_btn.compute_bounds(&app.window) {
                     let _ = std::fs::write(out, format!("{} {}\n", b.x() + b.width() / 2.0, b.y() + b.height() / 2.0));
                 }
             } else if let Some(p) = name.strip_prefix("touch:") {
@@ -944,8 +922,8 @@ impl App {
             } else if let Some(what) = name.strip_prefix("hover:") {
                 // the hover look, for pictures (broadway has no pointer): hover:row:N, hover:files, hover:new
                 let w: Option<gtk::Widget> = match what {
-                    "files" => Some(app.switch_files.clone().upcast()),
-                    "new" => Some(app.new_btn.clone().upcast()),
+                    "files" => Some(app.nav.files.button.clone().upcast()),
+                    "new" => Some(app.nav.new_btn.clone().upcast()),
                     _ => what.strip_prefix("row:").and_then(|n| n.parse().ok()).and_then(|n| app.list.row_at_index(n)).map(|r| r.upcast()),
                 };
                 if let Some(w) = w {
@@ -982,17 +960,19 @@ impl App {
             }
         });
 
-        // Sessions | Files
-        let weak = Rc::downgrade(self);
-        self.switch_sessions.connect_toggled(move |b| {
-            if let Some(app) = weak.upgrade() {
-                if b.is_active() && !app.switching.get() {
-                    app.back_to_list();
+        // the nav: Sessions, Handoffs and Plugins are views of the list; Files is its own page
+        for v in [View::Sessions, View::Handoffs, View::Plugins] {
+            let weak = Rc::downgrade(self);
+            self.view_button(v).connect_toggled(move |b| {
+                if let Some(app) = weak.upgrade() {
+                    if b.is_active() && !app.switching.get() {
+                        app.set_view(v);
+                    }
                 }
-            }
-        });
+            });
+        }
         let weak = Rc::downgrade(self);
-        self.switch_files.connect_toggled(move |b| {
+        self.nav.files.button.connect_toggled(move |b| {
             if let Some(app) = weak.upgrade() {
                 if b.is_active() && !app.switching.get() {
                     app.open_files(true);
@@ -1000,7 +980,7 @@ impl App {
             }
         });
         let weak = Rc::downgrade(self);
-        self.new_btn.connect_clicked(move |_| {
+        self.nav.new_btn.connect_clicked(move |_| {
             if let Some(app) = weak.upgrade() {
                 app.new_session();
             }
@@ -1312,6 +1292,10 @@ impl App {
     }
 
     fn build_items(&self) -> Vec<Item> {
+        let view = self.view.get();
+        if view == View::Plugins {
+            return self.plugin_items();
+        }
         let (lost, mine, standby, paused, windows, handoffs) = self.snap_lists();
         let loaded = self.snap.borrow().loaded;
         let mut items = vec![];
@@ -1327,45 +1311,56 @@ impl App {
             let key = format!("{kind:?}:{id}");
             items.push(Item { key, kind, section, sub, depth, obj });
         };
-        let mut push = |kind, section, sub, obj: Value| push_at(kind, section, sub, 0, obj);
-        for r in lost {
-            push(Kind::Lost, Section::Lost, 1, r);
-        }
-        let none_running = mine.is_empty() && standby.is_empty();
-        for s in mine {
-            push(Kind::Session, Section::Sessions, 1, s);
-        }
-        for r in standby {
-            push(Kind::Lost, Section::Sessions, 2, r);
-        }
-        if none_running {
-            let text = if loaded { "None running. Click + New to start one." } else { "loading sessions…" };
-            push(Kind::Note, Section::Sessions, 10, Value::String(text.into()));
-        }
-        for s in paused {
-            push(Kind::Session, Section::Paused, 1, s);
-        }
-        for s in windows {
-            push(Kind::Session, Section::Windows, 1, s);
-        }
-        // handoffs as a tree: project › folder › handoff, opened and closed like a file tree
         let total = handoffs.len();
-        let open = self.tree_open.borrow();
-        let tree = folders::handoff_tree(&handoffs, &folders::all_folders(&self.env), |k, id| {
-            open.contains(&(if k == Node::Project { "project" } else { "folder" }.to_owned(), id.to_owned()))
-        });
-        for (node, obj, depth) in tree {
-            let kind = match node {
-                Node::Project => Kind::Project,
-                Node::Folder => Kind::Folder,
-                Node::Handoff => Kind::Handoff,
-            };
-            push_at(kind, Section::Handoffs, 1, depth, obj);
+        let mut running = 0;
+        if view == View::Sessions {
+            for r in lost {
+                push_at(Kind::Lost, Section::Lost, 1, 0, r);
+            }
+            let none_running = mine.is_empty() && standby.is_empty();
+            // Active: each project (git repository) folds like a section, its sessions under it
+            for (root, members) in self.by_project(mine, standby) {
+                running += members.len();
+                let obj = self.project_obj(&root, &members);
+                let open = !self.collapsed.borrow().contains(&format!("Repo:{root}"));
+                push_at(Kind::Repo, Section::Sessions, 1, 0, obj);
+                if open {
+                    for (kind, o) in members {
+                        push_at(kind, Section::Sessions, 1, 1, o);
+                    }
+                }
+            }
+            if none_running {
+                let text = if loaded { "None running. Click + New session to start one." } else { "loading sessions…" };
+                push_at(Kind::Note, Section::Sessions, 10, 0, Value::String(text.into()));
+            }
+            for s in paused {
+                push_at(Kind::Session, Section::Paused, 1, 0, s);
+            }
+            for s in windows {
+                push_at(Kind::Session, Section::Windows, 1, 0, s);
+            }
+        } else {
+            // handoffs as a tree: project › folder › handoff, opened and closed like a file tree
+            let open = self.tree_open.borrow();
+            let tree = folders::handoff_tree(&handoffs, &folders::all_folders(&self.env), |k, id| {
+                open.contains(&(if k == Node::Project { "project" } else { "folder" }.to_owned(), id.to_owned()))
+            });
+            for (node, obj, depth) in tree {
+                let kind = match node {
+                    Node::Project => Kind::Project,
+                    Node::Folder => Kind::Folder,
+                    Node::Handoff => Kind::Handoff,
+                };
+                push_at(kind, Section::Handoffs, 1, depth, obj);
+            }
+            if total == 0 && loaded {
+                let text = "None queued. A session queues one with /handoff.";
+                push_at(Kind::Note, Section::Handoffs, 10, 0, Value::String(text.into()));
+            }
         }
-        if total == 0 && loaded {
-            push_at(Kind::Note, Section::Handoffs, 10, 0, Value::String("None queued.".into()));
-        }
-        // each section with rows gets a heading row; a folded section shows only its heading
+        // in Sessions, each section with rows gets a heading row; a folded section shows only
+        // its heading. Handoffs is a view of its own: the nav names it, so no heading.
         let collapsed = self.collapsed.borrow();
         let mut out = vec![];
         for sec in Section::ALL {
@@ -1373,7 +1368,14 @@ impl App {
             if rows.is_empty() {
                 continue;
             }
-            let count = if sec == Section::Handoffs { total } else { rows.iter().filter(|i| i.kind != Kind::Note).count() };
+            if view != View::Sessions {
+                out.extend(rows);
+                continue;
+            }
+            let count = match sec {
+                Section::Sessions => running,
+                _ => rows.iter().filter(|i| i.kind != Kind::Note).count(),
+            };
             let folded = collapsed.contains(&sec.key());
             out.push(Item { key: format!("Head:{sec:?}"), kind: Kind::Head, section: sec, sub: 0, depth: 0, obj: serde_json::json!({ "count": count, "folded": folded }) });
             if !folded {
@@ -1423,6 +1425,13 @@ impl App {
                 let tone = if item.kind == Kind::Project { "accent" } else { "dim" };
                 (chevron.into(), tone, sval(o, "name").to_owned(), py_str(pget(o, "count")), "dim", "")
             }
+            Kind::Repo => {
+                let chevron = if self.node_open(item) { "▾" } else { "▸" };
+                let tone = if num(pget(o, "needs")) > 0.0 { "warn" } else { "dim" };
+                (chevron.into(), "accent", sval(o, "name").to_owned(), py_str(pget(o, "count")), tone, "")
+            }
+            Kind::Plugin if truthy(pget(o, "enabled")) => ("●".into(), "ok", sval(o, "name").to_owned(), "enabled".into(), "ok", ""),
+            Kind::Plugin => ("○".into(), "dim", sval(o, "name").to_owned(), "disabled".into(), "dim", "dim"),
             Kind::Handoff if truthy(pget(o, "ready")) => ("svg:ready".into(), "accent", sval(o, "title").to_owned(), "ready to start".into(), "accent", ""),
             Kind::Handoff => ("svg:waiting".into(), "warn", sval(o, "title").to_owned(), "not ready".into(), "warn", "dim"),
             Kind::Note => (String::new(), "dim", o.as_str().unwrap_or("").to_owned(), String::new(), "dim", "dim"),
@@ -1469,17 +1478,19 @@ impl App {
             caption.set_ellipsize(pango::EllipsizeMode::End);
             caption.set_visible(true);
         }
-        if matches!(item.kind, Kind::Project | Kind::Folder) {
+        if matches!(item.kind, Kind::Project | Kind::Folder | Kind::Repo) {
             row.add_css_class("tree-node");
-            if item.kind == Kind::Project {
+            if matches!(item.kind, Kind::Project | Kind::Repo) {
                 row.add_css_class("tree-project");
             }
             icon.add_css_class("chevron");
             state.add_css_class("count");
             state.set_valign(gtk::Align::Center);
         }
-        if item.kind == Kind::Handoff {
-            caption.add_css_class("also"); // the other folders it's in
+        match item.kind {
+            Kind::Handoff => caption.add_css_class("also"), // the other folders it's in
+            Kind::Session | Kind::Plugin => caption.add_css_class("where"), // its project, its source
+            _ => {}
         }
         // set in under its project or folder (the row's own padding stays, for the selection bar)
         b.set_margin_start(TREE_INDENT * item.depth as i32);
@@ -1519,17 +1530,20 @@ impl App {
             r.name.set_tooltip_text(Some(if truthy(pget(&item.obj, "folded")) { "Click to show this section" } else { "Click to fold this section" }));
             return;
         }
+        if item.kind == Kind::Repo {
+            r.state.set_visible(true); // how many sessions are in it
+            r.name.set_tooltip_text(Some(&self.repo_tooltip(item)));
+            return;
+        }
         if matches!(item.kind, Kind::Project | Kind::Folder) {
             r.state.set_visible(true); // how many handoffs are in it
             let n = num(pget(&item.obj, "count")) as usize;
             r.name.set_tooltip_text(Some(&format!("{name} · {n} handoff{} · click to {}", if n == 1 { "" } else { "s" }, if self.node_open(item) { "close" } else { "open" })));
             return;
         }
-        if item.kind == Kind::Handoff {
-            let also = also_in(&item.obj);
-            r.caption.set_text(&also);
-            r.caption.set_visible(!also.is_empty());
-        }
+        let caption = self.row_caption(item);
+        r.caption.set_text(&caption);
+        r.caption.set_visible(!caption.is_empty());
         // the state in words: the icon's tooltip, the row's tooltip and the details panel
         r.state.set_visible(false);
         r.glyph.set_tooltip_text((!state.is_empty()).then_some(state.as_str()));
@@ -1551,23 +1565,31 @@ impl App {
     }
 
     fn node_open(&self, item: &Item) -> bool {
+        if item.kind == Kind::Repo {
+            return !self.collapsed.borrow().contains(&item.key); // projects start open
+        }
         self.tree_open.borrow().contains(&node_key(item))
     }
 
     /// Opens or closes a project or folder row (remembered in tree.json, shared with the
     /// kitty sidebar), and keeps it selected.
     fn toggle_node(self: &Rc<Self>, item: &Item, want: Option<bool>) {
-        let key = node_key(item);
-        let is_open = self.tree_open.borrow().contains(&key);
+        let is_open = self.node_open(item);
         if want == Some(is_open) {
             return;
         }
-        if is_open {
+        let key = node_key(item);
+        if item.kind == Kind::Repo {
+            // a project in Active folds like a section: remembered in app.json
+            self.toggle_collapsed(&item.key);
+        } else if is_open {
             self.tree_open.borrow_mut().remove(&key);
         } else {
             self.tree_open.borrow_mut().insert(key);
         }
-        self.save_tree();
+        if item.kind != Kind::Repo {
+            self.save_tree();
+        }
         self.own_change.set(true);
         *self.pending_key.borrow_mut() = Some(item.key.clone());
         self.sync();
@@ -1582,14 +1604,14 @@ impl App {
         folders::write_tree(&self.env, &mut Fs::new(Mode::Real), &open);
     }
 
-    /// ← in the handoff tree: close an open project or folder, or step up to the row it's in.
-    /// Anywhere else (and on a closed project) it folds the section.
+    /// ← in a tree (handoffs, or Active's projects): close an open project or folder, or step
+    /// up to the row it's in. Anywhere else (and on a closed project) it folds the section.
     fn tree_left(self: &Rc<Self>, item: &Item) {
-        if matches!(item.kind, Kind::Project | Kind::Folder) && self.node_open(item) {
+        if matches!(item.kind, Kind::Project | Kind::Folder | Kind::Repo) && self.node_open(item) {
             self.toggle_node(item, Some(false));
             return;
         }
-        if item.section == Section::Handoffs && item.depth > 0 {
+        if item.depth > 0 {
             let items = self.items.borrow().clone();
             if let Some(at) = items.iter().position(|i| i.key == item.key) {
                 if let Some(parent) = items[..at].iter().rev().find(|i| i.depth < item.depth && i.kind != Kind::Head) {
@@ -1602,7 +1624,9 @@ impl App {
                 }
             }
         }
-        self.fold_section(item.section, true);
+        if self.view.get() == View::Sessions {
+            self.fold_section(item.section, true);
+        }
     }
 
     fn selected_key(&self) -> Option<String> {
@@ -1799,6 +1823,7 @@ impl App {
         self.needs_btn.set_visible(needs > 0);
         self.turn_btn.set_label(&format!("{turn} your turn"));
         self.turn_btn.set_visible(turn > 0);
+        self.show_nav_counts();
     }
 
     /// The header count buttons: select the next running session in `state` (after the
@@ -1808,10 +1833,26 @@ impl App {
         if self.stack.visible_child_name().as_deref() != Some("list") {
             self.back_to_list();
         }
+        if self.view.get() != View::Sessions {
+            self.set_view(View::Sessions);
+        }
         if self.collapsed.borrow().contains(&Section::Sessions.key()) {
             self.toggle_collapsed(&Section::Sessions.key());
-            self.sync();
         }
+        // a folded project hides its sessions: open the ones that have a session in `state`
+        let hidden: Vec<String> = {
+            let (_, mine, standby, _, _, _) = self.snap_lists();
+            self.by_project(mine, standby)
+                .into_iter()
+                .filter(|(_, members)| members.iter().any(|(k, o)| Self::member_state(*k, o) == state))
+                .map(|(root, _)| format!("Repo:{root}"))
+                .filter(|key| self.collapsed.borrow().contains(key))
+                .collect()
+        };
+        for key in hidden {
+            self.toggle_collapsed(&key);
+        }
+        self.sync();
         let in_state: Vec<gtk::ListBoxRow> = self
             .selectable_rows()
             .into_iter()
@@ -1995,6 +2036,13 @@ impl App {
                 let verb = if self.node_open(item) { "close" } else { "open" };
                 out.push((format!("Click or Enter to {verb} it. On a handoff, m picks its folders."), "", 3));
             }
+            Kind::Repo => {
+                out.push((tilde(sval(o, "cwd"), home), "", 2));
+                out.push((self.repo_summary(o), "", 2));
+                let verb = if self.node_open(item) { "close" } else { "open" };
+                out.push((format!("Click or Enter to {verb} it. n starts a session in it."), "", 3));
+            }
+            Kind::Plugin => out.extend(self.plugin_details(o)),
             Kind::Handoff => {
                 let src = pget(o, "source");
                 let state = if src.is_null() { "has ended" } else if pget(src, "status") == "busy" { "is still writing it" } else { "is done" };
@@ -2042,6 +2090,9 @@ impl App {
             Some((Kind::Handoff, _)) => "v read  m folders  x discard  ? keys",
             Some((Kind::Folder, _)) => "←→ close/open  F2 rename  ? keys",
             Some((Kind::Project, _)) => "←→ close/open  n new  ? keys",
+            Some((Kind::Repo, _)) => "←→ close/open  n new here  ? keys",
+            Some((Kind::Plugin, o)) if truthy(pget(o, "enabled")) => "e disable  f files  r reread  ? keys",
+            Some((Kind::Plugin, _)) => "e enable  f files  r reread  ? keys",
             Some((Kind::Lost, _)) => "x close  n new  ? keys",
             Some((Kind::Session, o)) if truthy(pget(o, "bg")) && truthy(pget(o, "stopped")) => "x close  f files  n new  ? keys",
             Some((Kind::Session, o)) if truthy(pget(o, "bg")) => "x close  p pause  f files  ? keys",
@@ -2111,9 +2162,14 @@ impl App {
                 self.toggle_section(item.section);
                 return;
             }
-            if matches!(item.kind, Kind::Project | Kind::Folder) {
+            if matches!(item.kind, Kind::Project | Kind::Folder | Kind::Repo) {
                 self.list.select_row(Some(&row));
                 self.toggle_node(&item, None);
+                return;
+            }
+            if item.kind == Kind::Plugin {
+                self.list.select_row(Some(&row)); // its details; Enter or double-click shows its files
+                row.grab_focus();
                 return;
             }
             self.list.select_row(Some(&row));
@@ -2127,7 +2183,7 @@ impl App {
             } else {
                 self.activate(&item);
             }
-        } else if n == 2 && item.kind == Kind::Handoff && self.press.borrow().0 == key {
+        } else if n == 2 && matches!(item.kind, Kind::Handoff | Kind::Plugin) && self.press.borrow().0 == key {
             // both clicks on the same handoff, wherever the list put it in between
             *self.press.borrow_mut() = (String::new(), 0.0);
             self.activate(&item);
@@ -2191,7 +2247,7 @@ impl App {
                     self.fold_section(i.section, false);
                 }
             }
-            K::Right | K::l if matches!(kind, Some(Kind::Project | Kind::Folder)) => {
+            K::Right | K::l if matches!(kind, Some(Kind::Project | Kind::Folder | Kind::Repo)) => {
                 if let Some(i) = item {
                     self.toggle_node(&i, Some(true));
                 }
@@ -2216,7 +2272,7 @@ impl App {
                     self.toggle_section(i.section);
                 }
             }
-            K::space if matches!(kind, Some(Kind::Project | Kind::Folder)) => {
+            K::space if matches!(kind, Some(Kind::Project | Kind::Folder | Kind::Repo)) => {
                 if let Some(i) = item {
                     self.toggle_node(&i, None);
                 }
@@ -2227,7 +2283,16 @@ impl App {
                 }
             }
             K::slash => self.find_a_file(),
-            K::n => self.new_session(),
+            K::Escape if self.view.get() != View::Sessions => self.set_view(View::Sessions),
+            K::n => match (kind, item) {
+                (Some(Kind::Repo), Some(i)) => self.new_session_in(sval(&i.obj, "cwd").to_owned()),
+                _ => self.new_session(),
+            },
+            K::e => {
+                if let (Some(Kind::Plugin), Some(i)) = (kind, item) {
+                    self.toggle_plugin(&i.obj);
+                }
+            }
             K::x | K::X | K::d => match (kind, item) {
                 (Some(Kind::Session), Some(i)) => self.close(&i.obj),
                 (Some(Kind::Lost), Some(i)) => self.close_lost(&i.obj, false),
@@ -2241,6 +2306,7 @@ impl App {
             }
             K::f => match (kind, item) {
                 (Some(Kind::Session), Some(i)) => self.files_for_session(&i.obj),
+                (Some(Kind::Plugin), Some(i)) => self.plugin_files(&i.obj),
                 _ => self.open_files(true),
             },
             K::u => self.undo_discard(),
@@ -2249,7 +2315,12 @@ impl App {
                     self.view_handoff(&i.obj);
                 }
             }
-            K::r => self.store.poke(),
+            K::r => {
+                self.store.poke();
+                if self.view.get() == View::Plugins {
+                    self.load_plugins(true);
+                }
+            }
             K::question => self.show_help(),
             K::q => self.window.close(),
             _ => return glib::Propagation::Proceed,
@@ -2274,9 +2345,16 @@ impl App {
             Kind::Session => self.attach(&item.obj),
             Kind::Handoff => self.launch_handoff(&item.obj),
             Kind::Lost => self.resume_lost(&item.obj),
-            Kind::Project | Kind::Folder => self.toggle_node(item, None),
+            Kind::Project | Kind::Folder | Kind::Repo => self.toggle_node(item, None),
+            Kind::Plugin => self.plugin_files(&item.obj),
             Kind::Note => {}
         }
+    }
+
+    /// A new session, its folder already chosen: straight to naming it.
+    fn new_session_in(self: &Rc<Self>, root: String) {
+        self.new_session();
+        self.set_step(Step::Name(root));
     }
 
     // ------------------------------------------------------------------ confirm
@@ -2357,6 +2435,14 @@ impl App {
                         acts.append(Some("Rename folder…"), Some("row.rename-folder"));
                     }
                 }
+                Kind::Repo => {
+                    acts.append(Some(if self.node_open(i) { "Close" } else { "Open" }), Some("row.open"));
+                    acts.append(Some("New session here…"), Some("row.new-here"));
+                }
+                Kind::Plugin => {
+                    acts.append(Some("Show its files"), Some("row.open"));
+                    acts.append(Some(if truthy(pget(o, "enabled")) { "Disable" } else { "Enable" }), Some("row.toggle-plugin"));
+                }
                 Kind::Head => acts.append(Some(if truthy(pget(o, "folded")) { "Show this section" } else { "Fold this section" }), Some("row.open")),
                 Kind::Note => {}
             }
@@ -2409,6 +2495,8 @@ impl App {
         add("folders", |app, i| app.folders_popover(i));
         add("rename-folder", |app, i| app.rename_folder(i));
         add("files", |app, i| app.files_for_session(&i.obj));
+        add("new-here", |app, i| app.new_session_in(sval(&i.obj, "cwd").to_owned()));
+        add("toggle-plugin", |app, i| app.toggle_plugin(&i.obj));
         let a = gio::SimpleAction::new("new", None);
         let weak = Rc::downgrade(self);
         a.connect_activate(move |_, _| {
@@ -2946,6 +3034,9 @@ impl App {
         let mut fs = Fs::new(Mode::Real);
         match f {
             Some(f) if actions::undo_discard(&self.env, &mut fs, &f) => {
+                if self.view.get() != View::Handoffs {
+                    self.set_view(View::Handoffs);
+                }
                 *self.pending_key.borrow_mut() = Some(format!("Handoff:{}", f.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()));
                 self.say("handoff back in the queue", "info");
                 self.store.poke();
@@ -4538,58 +4629,14 @@ impl App {
         self.stack.set_visible_child_name(name);
         self.details.set_visible(name == "list");
         self.hints.set_visible(name == "list");
-        // the switcher shows which view this is (New and Keys belong to Sessions)
+        // the nav shows which view this is (New and Keys belong to the view you were on)
         self.switching.set(true);
         if name == "files" {
-            self.switch_files.set_active(true);
+            self.nav.files.button.set_active(true);
         } else {
-            self.switch_sessions.set_active(true);
+            self.view_button(self.view.get()).set_active(true);
         }
         self.switching.set(false);
-        self.animate_new(name != "files");
-    }
-
-    /// Squishes + New away (`show` false) or grows it back, over SWITCH_MS, eased. Sessions
-    /// | Files take or give back the room as it goes. A switch mid-way turns round from
-    /// where it is. (GTK_SLOWDOWN slows it, as it does GTK's own animations.)
-    fn animate_new(&self, show: bool) {
-        let target = if show { 1.0 } else { 0.0 };
-        let from = self.new_shown.get();
-        if let Some(id) = self.new_anim.borrow_mut().take() {
-            id.remove();
-        }
-        if from == target {
-            return;
-        }
-        let slow: f64 = std::env::var("GTK_SLOWDOWN").ok().and_then(|s| s.parse().ok()).unwrap_or(1.0);
-        let dur = SWITCH_MS as f64 * 1000.0 * slow * (target - from).abs(); // µs
-        let (shown, anim, btn) = (self.new_shown.clone(), self.new_anim.clone(), self.new_btn.clone());
-        self.new_slot.set_visible(true);
-        let start = Cell::new(None::<i64>);
-        let id = self.new_slot.add_tick_callback(move |slot, clock| {
-            let now = clock.frame_time();
-            let t0 = match start.get() {
-                Some(t0) => t0,
-                None => {
-                    start.set(Some(now));
-                    now
-                }
-            };
-            let t = ((now - t0) as f64 / dur.max(1.0)).clamp(0.0, 1.0);
-            let eased = if t < 0.5 { 4.0 * t * t * t } else { 1.0 - (-2.0 * t + 2.0).powi(3) / 2.0 };
-            let p = from + (target - from) * eased;
-            squish(slot, &btn, p);
-            shown.set(p);
-            if t >= 1.0 {
-                if target == 0.0 {
-                    slot.set_visible(false); // gone: not even a click target
-                }
-                anim.borrow_mut().take(); // finished on its own
-                return glib::ControlFlow::Break;
-            }
-            glib::ControlFlow::Continue
-        });
-        *self.new_anim.borrow_mut() = Some(id);
     }
 
     fn back_to_list(&self) {
@@ -4853,8 +4900,11 @@ fn help_page() -> (gtk::Widget, gtk::Widget) {
         ("Home End  g G", "first / last"),
         ("← →", "fold / open a section (or click its heading)"),
         ("#", "SESSIONS"),
+        ("", "Active groups running sessions by project; a worktree sits under its repository."),
+        ("Enter / click", "on a project: open / close"),
+        ("n", "on a project: new session there"),
         ("x", "close: off the list, conversation kept"),
-        ("p", "pause: stays listed"),
+        ("p", "pause: moves it to Paused"),
         ("#", "HANDOFFS"),
         ("Enter / 2× click", "start it"),
         ("v", "read the prompt"),
@@ -4863,8 +4913,13 @@ fn help_page() -> (gtk::Widget, gtk::Widget) {
         ("Enter / click", "on a project or folder: open / close"),
         ("←", "close it, or step up to its folder"),
         ("F2", "on a folder: rename it"),
+        ("#", "PLUGINS"),
+        ("e", "enable / disable (new sessions pick it up)"),
+        ("Enter / f", "its files"),
+        ("r", "read the list again"),
         ("#", "PLANE"),
         ("n", "new session"),
+        ("Esc", "back to Sessions from Handoffs or Plugins"),
         ("super ←→", "sidebar ⇄ session"),
         ("Ctrl+V", "paste into the session"),
         ("r", "refresh"),

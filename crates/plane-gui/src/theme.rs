@@ -90,13 +90,19 @@ list.sessions row .also { color: @plane_dim; font-size: 0.85em; }
 button.count-btn { padding: 1px 8px; min-height: 20px; border-radius: 10px; font-weight: bold; font-size: 0.85em; background: transparent; border: 1px solid transparent; box-shadow: none; }
 button.count-btn.needs { background: @plane_warn; color: @plane_bg; }
 button.count-btn.turn { color: @plane_accent; border-color: @plane_accent; }
-/* Sessions | Files, and + New */
-.switch-row { padding: 8px 10px 6px 10px; }
-.switcher button { min-height: 32px; padding: 0 10px; font-weight: bold; color: @plane_dim; background: @term_0; border: 1px solid @plane_outline; box-shadow: none; }
-.switcher button:first-child { border-radius: 7px 0 0 7px; }
-.switcher button:last-child { border-radius: 0 7px 7px 0; border-left-width: 0; }
-.switcher button:checked { color: @plane_fg; background: alpha(@plane_accent, 0.22); border-color: @plane_accent; box-shadow: inset 0 -3px @plane_accent; }
-.switch-row button.new { min-height: 32px; padding: 0 12px; border-radius: 7px; font-weight: bold; color: @plane_accent; background: @term_0; border: 1px solid @plane_outline; box-shadow: none; }
+/* the nav, as in Claude's sidebar: + New session, then Sessions, Handoffs, Plugins and Files */
+.nav { padding: 8px 6px 6px 6px; border-bottom: 1px solid @plane_outline; }
+.nav button { min-height: 30px; padding: 0 8px; border-radius: 7px; background: transparent; border: none; box-shadow: none; color: @plane_fg; }
+.nav button:checked { background: alpha(@plane_accent, 0.18); }
+.nav button:checked .nav-name { font-weight: bold; }
+.nav .nav-icon { color: @plane_dim; }
+.nav button:checked .nav-icon { color: @plane_accent; }
+.nav button.nav-new { margin-bottom: 4px; }
+.nav button.nav-new .nav-name, .nav button.nav-new .nav-icon { color: @plane_accent; font-weight: bold; }
+.nav .nav-count { color: @plane_dim; font-size: 0.85em; }
+.nav .nav-count.warn { color: @plane_warn; font-weight: bold; }
+.nav .nav-key { color: @plane_dim; font-size: 0.85em; font-family: monospace; }
+list.sessions row .where { color: @plane_dim; font-size: 0.85em; }
 
 /* hover and press, everywhere you can click (\"Bigger\"): a tint, a lift with a shadow and
    an accent outline on hover; a dip on press. Dense list rows don't move up, so the list
@@ -112,6 +118,7 @@ button.count-btn.turn { color: @plane_accent; border-color: @plane_accent; }
 .sidebar button:active, .files-page button:active, .file button:active, .file-message button:active, .empty button:active, notebook > header tabs > tab:active, popover.files-pop button:active, popover.name-pop button:active {
   transform: scale(0.97); box-shadow: none; background-color: mix(@term_0, black, 0.3);
 }
+.nav button:hover { transform: none; box-shadow: none; outline-color: transparent; }
 list.sessions row, .files-page listview > row {
   transition: background-color 120ms ease-out, box-shadow 120ms ease-out, outline-color 120ms ease-out;
   outline: 1px solid transparent; outline-offset: -1px;
