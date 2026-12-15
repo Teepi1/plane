@@ -265,6 +265,7 @@ pub struct App {
     scroller: gtk::ScrolledWindow,
     list: gtk::ListBox,
     details: gtk::Box,
+    details_frame: gtk::ScrolledWindow,
     message: gtk::Label,
     confirm_bar: gtk::Box,
     confirm_q: gtk::Label,
@@ -495,6 +496,9 @@ impl App {
 
         let stack = gtk::Stack::new();
         stack.set_vexpand(true);
+        // as tall as the page showing, not the tallest page: the sidebar's least height is
+        // the window's, and a window that can't get that short runs off a small screen
+        stack.set_vhomogeneous(false);
         stack.set_transition_type(gtk::StackTransitionType::None);
         let list = gtk::ListBox::new();
         list.add_css_class("sessions");
@@ -623,7 +627,14 @@ impl App {
 
         let details = gtk::Box::new(gtk::Orientation::Vertical, 1);
         details.add_css_class("details");
-        sidebar.append(&details);
+        // its full height when there's room; on a short screen it scrolls instead of making
+        // the window taller than the screen
+        let details_frame = gtk::ScrolledWindow::new();
+        details_frame.add_css_class("details-frame");
+        details_frame.set_hscrollbar_policy(gtk::PolicyType::Never);
+        details_frame.set_propagate_natural_height(true);
+        details_frame.set_child(Some(&details));
+        sidebar.append(&details_frame);
         let message = label("", &["message"]);
         message.set_wrap(true);
         message.set_wrap_mode(pango::WrapMode::WordChar);
@@ -722,6 +733,7 @@ impl App {
             scroller,
             list,
             details,
+            details_frame,
             message,
             confirm_bar,
             confirm_q,
@@ -4796,7 +4808,7 @@ impl App {
     /// the list.
     fn show_page(&self, name: &str) {
         self.stack.set_visible_child_name(name);
-        self.details.set_visible(name == "list");
+        self.details_frame.set_visible(name == "list");
         self.hints.set_visible(name == "list");
         // the nav shows which view this is (New and Keys belong to the view you were on)
         self.switching.set(true);
