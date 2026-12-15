@@ -233,6 +233,7 @@ pub struct App {
     store: Store,
     sidebar: gtk::Box,
     needs_btn: gtk::Button,
+    keys_btn: gtk::Button,
     turn_btn: gtk::Button,
     /// + New session, the views (Sessions, Handoffs, Plugins) and Files.
     nav: nav::Nav,
@@ -273,6 +274,10 @@ pub struct App {
     hints: gtk::Label,
     right: gtk::Stack,
     notebook: gtk::Notebook,
+    /// Over the open tab: its name, its ⋯ menu, the panel's button.
+    head_title: gtk::Label,
+    head_more: gtk::MenuButton,
+    head_panel: gtk::Button,
     // the new-session page
     ns_step: gtk::Label,
     ns_ask: gtk::Label,
@@ -379,6 +384,31 @@ fn set_tone(w: &impl IsA<gtk::Widget>, tone: &str) {
     }
 }
 
+/// A row of a menu like the reply box's: an icon, a name, a line under it, a tick when it's the
+/// current one.
+fn menu_row(icon: &str, name: &str, desc: &str, current: bool) -> gtk::Button {
+    let b = gtk::Button::new();
+    b.add_css_class("flat");
+    b.add_css_class("pill-row");
+    let line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    line.append(&gtk::Image::from_icon_name(&icons::name(icon)));
+    let col = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let n = label(name, &["pill-row-name"]);
+    n.set_ellipsize(pango::EllipsizeMode::End);
+    n.set_max_width_chars(36);
+    col.append(&n);
+    if !desc.is_empty() {
+        col.append(&label(desc, &["pill-row-desc"]));
+    }
+    col.set_hexpand(true);
+    line.append(&col);
+    if current {
+        line.append(&label("✓", &["pill-row-tick"]));
+    }
+    b.set_child(Some(&line));
+    b
+}
+
 fn sval<'a>(v: &'a Value, k: &str) -> &'a str {
     v.get(k).and_then(Value::as_str).unwrap_or("")
 }
@@ -442,8 +472,15 @@ impl App {
         sidebar.set_size_request(220, -1);
         let head = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         head.add_css_class("head");
-        let brand = label("PLANE", &["brand"]);
-        brand.set_hexpand(true);
+        // the top row, where Claude's has its buttons: what wants you, and the keys
+        let head_gap = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        head_gap.set_hexpand(true);
+        let keys_btn = gtk::Button::with_label("?");
+        keys_btn.add_css_class("keys-btn");
+        keys_btn.set_tooltip_text(Some("Keys (?)"));
+        keys_btn.set_focus_on_click(false);
+        keys_btn.set_valign(gtk::Align::Center);
+        clickable(&keys_btn);
         // "2 need you" and "1 your turn": each click selects the next session in that state
         let needs_btn = gtk::Button::with_label("");
         needs_btn.add_css_class("count-btn");
@@ -458,9 +495,10 @@ impl App {
             b.set_valign(gtk::Align::Center);
             clickable(b);
         }
-        head.append(&brand);
         head.append(&needs_btn);
         head.append(&turn_btn);
+        head.append(&head_gap);
+        head.append(&keys_btn);
         sidebar.append(&head);
         // one grid, so both bars share a width, as in the kitty sidebar
         let usage = gtk::Grid::new();
@@ -485,10 +523,8 @@ impl App {
             usage.attach(&reset, 3, y as i32, 1, 1);
             usage_rows.push((bar, pct, reset));
         }
-        sidebar.append(&usage);
         let usage_note = label("", &["dim", "usage-row"]);
         usage_note.set_visible(false);
-        sidebar.append(&usage_note);
 
         // the nav, as in Claude's sidebar: + New session, then what the list shows, and Files
         let (nav_box, nav) = nav::build();
@@ -660,7 +696,14 @@ impl App {
         sidebar.append(&confirm_bar);
         let hints = label("", &["hints"]);
         hints.set_ellipsize(pango::EllipsizeMode::End);
+        hints.set_visible(false); // the keys are under ? (top right), as Claude has no key line
         sidebar.append(&hints);
+        // at the bottom, where Claude shows your account: how much of your plan's limits is used
+        let foot = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        foot.add_css_class("sidebar-foot");
+        foot.append(&usage);
+        foot.append(&usage_note);
+        sidebar.append(&foot);
 
         // ---- tabs
         let notebook = gtk::Notebook::new();
@@ -688,12 +731,45 @@ impl App {
         inner.append(&small);
         inner.append(&small2);
         empty.append(&inner);
+        // over the open tab, as Claude's: its name and a ⋯ menu (the other open tabs, and what
+        // you can do with this one), and on the right the panel's button; no tab strip
+        notebook.set_show_tabs(false);
+        let head_title = gtk::Label::new(None);
+        head_title.add_css_class("work-title");
+        head_title.set_ellipsize(pango::EllipsizeMode::End);
+        head_title.set_xalign(0.0);
+        let head_more = gtk::MenuButton::new();
+        head_more.set_child(Some(&gtk::Label::new(Some("⋯")))); // a child, not a label: no arrow
+        head_more.add_css_class("work-more");
+        head_more.set_tooltip_text(Some("Open tabs, and this tab's actions"));
+        head_more.set_focus_on_click(false);
+        let more_pop = gtk::Popover::new();
+        more_pop.set_has_arrow(false);
+        more_pop.set_position(gtk::PositionType::Bottom);
+        more_pop.add_css_class("chat-pop");
+        head_more.set_popover(Some(&more_pop));
+        let head_gap = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        head_gap.set_hexpand(true);
+        let head_panel = gtk::Button::from_icon_name(&icons::name("dock"));
+        head_panel.add_css_class("work-icon");
+        head_panel.set_tooltip_text(Some("Show or fold the panel on the right (t)"));
+        head_panel.set_focusable(false);
+        let head_bar = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+        head_bar.add_css_class("work-head");
+        head_bar.append(&head_title);
+        head_bar.append(&head_more);
+        head_bar.append(&head_gap);
+        head_bar.append(&head_panel);
+        let tabs_page = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        tabs_page.add_css_class("work");
+        tabs_page.append(&head_bar);
+        tabs_page.append(&notebook);
         let right = gtk::Stack::new();
         right.add_named(&empty, Some("empty"));
-        right.add_named(&notebook, Some("tabs"));
+        right.add_named(&tabs_page, Some("tabs"));
         right.set_visible_child_name("empty");
 
-        // the tabs, then the right panel (Tasks, Changes, Environment) and its rail
+        // the tabs, then the right panel (its overview and views)
         let panel = panel::build();
         panel.work.set_start_child(Some(&right));
         let paned = gtk::Paned::new(gtk::Orientation::Horizontal);
@@ -712,6 +788,7 @@ impl App {
             store: Store::start(Env::from_env()),
             sidebar,
             needs_btn,
+            keys_btn,
             turn_btn,
             nav,
             panel,
@@ -741,6 +818,9 @@ impl App {
             hints,
             right,
             notebook,
+            head_title,
+            head_more,
+            head_panel,
             ns_step,
             ns_ask,
             ns_folders,
@@ -877,6 +957,17 @@ impl App {
                     "menu" => app.files_menu(Some(app.fp_sel().selected()), 60.0, 300.0),
                     "popover" => app.fp_folder.popup(),
                     _ => {}
+                }
+            } else if name == "head:more" {
+                // the title bar's ⋯ menu, under it (a picture can't show a popup)
+                if let (Some(bar), Some(pop)) = (app.head_title.parent(), app.head_more.popover()) {
+                    let list = app.tab_menu(&pop);
+                    list.add_css_class("pill-menu-inline");
+                    list.set_halign(gtk::Align::Start);
+                    list.set_margin_start(12);
+                    if let Some(page) = bar.parent().and_then(|p| p.downcast::<gtk::Box>().ok()) {
+                        page.insert_child_after(&list, Some(&bar));
+                    }
                 }
             } else if let Some(cmd) = name.strip_prefix("chat:") {
                 if let Some(c) = app.current_tab().and_then(|t| t.chat.borrow().clone()) {
@@ -1046,6 +1137,12 @@ impl App {
                 app.new_session();
             }
         });
+        let weak = Rc::downgrade(self);
+        self.keys_btn.connect_clicked(move |_| {
+            if let Some(app) = weak.upgrade() {
+                app.show_help();
+            }
+        });
         for (b, state) in [(&self.needs_btn, "needs you"), (&self.turn_btn, "your turn")] {
             let weak = Rc::downgrade(self);
             b.connect_clicked(move |_| {
@@ -1156,6 +1253,22 @@ impl App {
             if let Some(app) = weak.upgrade() {
                 app.cancel_confirm();
                 app.list.grab_focus();
+            }
+        });
+
+        // the title bar's ⋯ menu, made as it opens; its panel button
+        if let Some(pop) = self.head_more.popover() {
+            let weak = Rc::downgrade(self);
+            pop.connect_show(move |pop| {
+                if let Some(app) = weak.upgrade() {
+                    pop.set_child(Some(&app.tab_menu(pop)));
+                }
+            });
+        }
+        let weak = Rc::downgrade(self);
+        self.head_panel.connect_clicked(move |_| {
+            if let Some(app) = weak.upgrade() {
+                app.toggle_panel();
             }
         });
 
@@ -1537,28 +1650,33 @@ impl App {
         let state = label("", &["state"]);
         let caption = label("", &["caption"]);
         caption.set_visible(false);
-        b.append(&shown);
-        b.append(&glyph);
-        b.append(&icon);
-        b.append(&name);
-        b.append(&state);
-        b.append(&caption);
+        // as Claude's rows: a heading's name then its arrow ("plane ⌄"), the count at the
+        // right; any other row's name, then its status icon at the right
+        shown.set_visible(false); // the session on screen shows as its row's tint instead
+        let heading = matches!(item.kind, Kind::Head | Kind::Project | Kind::Folder | Kind::Repo);
+        if heading {
+            for w in [shown.upcast_ref::<gtk::Widget>(), name.upcast_ref(), icon.upcast_ref(), caption.upcast_ref(), glyph.upcast_ref(), state.upcast_ref()] {
+                b.append(w);
+            }
+        } else {
+            for w in [shown.upcast_ref::<gtk::Widget>(), name.upcast_ref(), caption.upcast_ref(), state.upcast_ref(), icon.upcast_ref(), glyph.upcast_ref()] {
+                b.append(w);
+            }
+        }
         row.set_child(Some(&b));
         if item.kind == Kind::Head {
             row.add_css_class("head-row");
             if item.section == Section::Lost {
                 row.add_css_class("warn");
             }
-            shown.set_visible(false);
             icon.add_css_class("chevron");
             name.add_css_class("title");
             name.set_hexpand(false);
             state.add_css_class("count");
             state.set_valign(gtk::Align::Center);
-            caption.set_text(item.section.caption());
+            // what the section is, as its tooltip: the heading stays a plain word, as Claude's
+            row.set_tooltip_text(Some(item.section.caption()));
             caption.set_hexpand(true);
-            caption.set_ellipsize(pango::EllipsizeMode::End);
-            caption.set_visible(true);
         }
         if matches!(item.kind, Kind::Project | Kind::Folder | Kind::Repo) {
             row.add_css_class("tree-node");
@@ -1566,6 +1684,8 @@ impl App {
                 row.add_css_class("tree-project");
             }
             icon.add_css_class("chevron");
+            name.set_hexpand(false);
+            caption.set_hexpand(true);
             state.add_css_class("count");
             state.set_valign(gtk::Align::Center);
         }
@@ -1575,7 +1695,8 @@ impl App {
             _ => {}
         }
         // set in under its project or folder (the row's own padding stays, for the selection bar)
-        b.set_margin_start(TREE_INDENT * item.depth as i32);
+        let depth = if matches!(item.kind, Kind::Session | Kind::Repo) { 0 } else { item.depth as i32 };
+        b.set_margin_start(TREE_INDENT * depth);
         if item.kind == Kind::Note {
             row.add_css_class("note");
             row.set_selectable(false);
@@ -1632,7 +1753,8 @@ impl App {
         r.glyph.set_tooltip_text((!state.is_empty()).then_some(state.as_str()));
         r.name.set_tooltip_text(Some(&if state.is_empty() { name.clone() } else { format!("{name} · {state}") }));
         let shown = item.kind == Kind::Session && shown_id.is_some_and(|id| py_str(pget(&item.obj, "id")) == id);
-        r.shown.set_text(if shown { "▶" } else { "" });
+        r.shown.set_text("");
+        if shown { r.row.add_css_class("on-screen") } else { r.row.remove_css_class("on-screen") }
         for (class, on) in [("dimmed", emph == "dim"), ("urgent", emph == "bold")] {
             if on { r.row.add_css_class(class) } else { r.row.remove_css_class(class) }
         }
@@ -2946,7 +3068,97 @@ impl App {
     }
 
     /// The ▶ marker on the session that's showing.
+    /// The title bar: the open tab's name.
+    fn show_head(&self) {
+        let text = self.current_tab().map(|t| t.title.text().to_string()).unwrap_or_default();
+        if self.head_title.text() != text {
+            self.head_title.set_text(&text);
+        }
+    }
+
+    /// The ⋯ menu: the open tabs (a click shows one), then what you can do with this one.
+    fn tab_menu(self: &Rc<Self>, pop: &gtk::Popover) -> gtk::Box {
+        let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        list.add_css_class("pill-menu");
+        let current = self.current_tab();
+        let tabs = self.tabs.borrow().clone();
+        let p = pop.downgrade();
+        let done = move || {
+            if let Some(p) = p.upgrade() {
+                p.popdown();
+            }
+        };
+        if tabs.len() > 1 {
+            list.append(&label("Open tabs", &["pill-menu-title"]));
+            for t in &tabs {
+                let icon = match &*t.kind.borrow() {
+                    TabKind::File(_) => "plan",
+                    TabKind::Session(_) => "sessions",
+                    _ => "terminal",
+                };
+                let on = current.as_ref().is_some_and(|c| Rc::ptr_eq(c, t));
+                let b = menu_row(icon, &t.title.text(), "", on);
+                let (weak, t, d) = (Rc::downgrade(self), t.clone(), done.clone());
+                b.connect_clicked(move |_| {
+                    d();
+                    if let Some(app) = weak.upgrade() {
+                        app.show_tab(&t);
+                    }
+                });
+                list.append(&b);
+            }
+            list.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        }
+        let Some(cur) = current else { return list };
+        let session = match &*cur.kind.borrow() {
+            TabKind::Session(id) => self.session_obj(id),
+            _ => None,
+        };
+        if let Some(chat) = cur.chat.borrow().clone() {
+            let (name, desc) = if chat.is_terminal() { ("Show the chat", "The conversation, to read and copy (Ctrl+`)") } else { ("Show the terminal", "The session as Claude Code draws it (Ctrl+`)") };
+            let b = menu_row("terminal", name, desc, false);
+            let d = done.clone();
+            b.connect_clicked(move |_| {
+                d();
+                chat.toggle();
+            });
+            list.append(&b);
+        }
+        if let Some(s) = session.clone() {
+            let b = menu_row("folder", "Show its files", "The session's folder in Files", false);
+            let (weak, d, s2) = (Rc::downgrade(self), done.clone(), s.clone());
+            b.connect_clicked(move |_| {
+                d();
+                if let Some(app) = weak.upgrade() {
+                    app.files_for_session(&s2);
+                }
+            });
+            list.append(&b);
+            let b = menu_row("paused", "Pause the session", "Stops it; it waits under Paused (p)", false);
+            let (weak, d) = (Rc::downgrade(self), done.clone());
+            b.connect_clicked(move |_| {
+                d();
+                if let Some(app) = weak.upgrade() {
+                    app.pause(&s);
+                }
+            });
+            list.append(&b);
+        }
+        let close_desc = if session.is_some() { "The session keeps running" } else { "Ctrl+W" };
+        let b = menu_row("close", "Close this tab", close_desc, false);
+        let weak = Rc::downgrade(self);
+        b.connect_clicked(move |_| {
+            done();
+            if let Some(app) = weak.upgrade() {
+                app.close_tab(&cur);
+            }
+        });
+        list.append(&b);
+        list
+    }
+
     fn mark_shown(&self) {
+        self.show_head();
         let shown = self.shown_session();
         let items = self.items.borrow();
         let rows = self.rows.borrow();
@@ -3657,6 +3869,7 @@ impl App {
             t.title.set_width_chars(text.chars().count().min(26) as i32);
             t.title.set_max_width_chars(26);
             t.title.set_text(&text);
+            self.show_head();
         }
     }
 
@@ -4809,7 +5022,7 @@ impl App {
     fn show_page(&self, name: &str) {
         self.stack.set_visible_child_name(name);
         self.details_frame.set_visible(name == "list");
-        self.hints.set_visible(name == "list");
+        self.hints.set_visible(false);
         // the nav shows which view this is (New and Keys belong to the view you were on)
         self.switching.set(true);
         if name == "files" {

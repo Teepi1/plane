@@ -55,7 +55,7 @@ window.plane { background: transparent; }
 .bad { color: @plane_bad; }
 .accent { color: @plane_accent; }
 .strong { font-weight: bold; }
-.head { padding: 10px 12px 2px 12px; }
+.head { padding: 8px 10px 4px 12px; min-height: 26px; }
 .usage-row { padding: 1px 12px; }
 .usage-row .label { font-weight: bold; min-width: 22px; }
 progressbar.usage, progressbar.usage.horizontal > trough, progressbar.usage.horizontal > trough > progress { min-width: 30px; }
@@ -64,55 +64,66 @@ progressbar.usage progress { margin: 0; min-width: 0; min-height: 6px; border-ra
 progressbar.usage.warn progress { background: @plane_warn; }
 progressbar.usage.bad progress { background: @plane_bad; }
 scrolledwindow.list, list.sessions, scrolledwindow.details-frame { background: transparent; }
-list.sessions row { padding: 3px 10px 3px 7px; min-height: 30px; border-left: 3px solid transparent; color: @plane_fg; font-size: 1em; }
-list.sessions row:selected { background: @term_0; border-left-color: @plane_accent; }
-list.sessions row:selected .name { font-weight: bold; }
-list.sessions row.note { color: @plane_dim; min-height: 26px; }
-list.sessions row .icon { font-weight: bold; min-width: 14px; }
-list.sessions row .shown { color: @plane_accent; min-width: 10px; }
+/* the list, as Claude's sidebar: plain rows with a rounded tint, grey headings with their
+   arrow after the name, a status icon at the right */
+list.sessions row { padding: 0 10px; margin: 0 6px; min-height: 32px; border-radius: 8px; border-left: none; color: @plane_fg; font-size: 1.04em; }
+list.sessions row:selected { background: alpha(@plane_fg, 0.11); }
+list.sessions row.on-screen { background: alpha(@plane_fg, 0.07); }
+list.sessions row.on-screen:selected { background: alpha(@plane_fg, 0.13); }
+list.sessions row.note { color: @plane_dim; min-height: 26px; font-size: 0.95em; }
+list.sessions row .icon { min-width: 14px; }
+list.sessions row .glyph { margin-left: 4px; }
 list.sessions row.dimmed .name, list.sessions row.dimmed .state { color: @plane_dim; }
-list.sessions row.urgent .name { font-weight: bold; }
 list.sessions row .state { font-size: 0.9em; }
-/* section headings: real rows with a chevron, a count and a caption */
-list.sessions row.head-row { min-height: 32px; margin-top: 8px; padding-left: 9px; }
-list.sessions row.head-row:first-child { margin-top: 2px; }
-list.sessions row.head-row .title { font-weight: bold; font-size: 1em; }
-list.sessions row.head-row .chevron { color: @plane_dim; min-width: 12px; }
+list.sessions row.head-row, list.sessions row.tree-node { min-height: 28px; }
+list.sessions row.head-row { margin-top: 14px; }
+list.sessions row.head-row:first-child { margin-top: 4px; }
+list.sessions row.head-row .title, list.sessions row.tree-node .name { color: @plane_dim; font-size: 0.9em; font-weight: normal; }
+list.sessions row.head-row .chevron, list.sessions row.tree-node .chevron { color: @plane_dim; font-size: 0.75em; margin-left: 4px; }
 list.sessions row.head-row.warn .title, list.sessions row.head-row.warn .chevron { color: @plane_warn; }
-list.sessions row.head-row .count { font-size: 0.85em; font-weight: bold; color: @plane_fg; background: alpha(@plane_dim, 0.22); border-radius: 9px; padding: 0 7px; min-width: 8px; }
-list.sessions row.head-row .caption { color: @plane_dim; font-size: 0.9em; }
-/* the handoff tree: projects and folders open and close; a handoff's other folders, dim */
-list.sessions row.tree-node .chevron { min-width: 12px; }
-list.sessions row.tree-project .name { font-weight: bold; }
-list.sessions row.tree-node .count { font-size: 0.8em; color: @plane_dim; }
+list.sessions row.head-row .count, list.sessions row.tree-node .count { font-size: 0.85em; font-weight: normal; color: @plane_dim; background: none; padding: 0; }
+list.sessions row.tree-project { margin-top: 6px; }
 list.sessions row .also { color: @plane_dim; font-size: 0.85em; }
-/* the header counts, as buttons */
-button.count-btn { padding: 1px 8px; min-height: 20px; border-radius: 10px; font-weight: bold; font-size: 0.85em; background: transparent; border: 1px solid transparent; box-shadow: none; }
-button.count-btn.needs { background: @plane_warn; color: @plane_bg; }
-button.count-btn.turn { color: @plane_accent; border-color: @plane_accent; }
-/* the nav, as in Claude's sidebar: + New session, then Sessions, Handoffs, Plugins and Files */
-.nav { padding: 8px 6px 6px 6px; border-bottom: 1px solid @plane_outline; }
-.nav button { min-height: 30px; padding: 0 8px; border-radius: 7px; background: transparent; border: none; box-shadow: none; color: @plane_fg; }
-.nav button:checked { background: alpha(@plane_accent, 0.18); }
-.nav button:checked .nav-name { font-weight: bold; }
-.nav .nav-icon { color: @plane_dim; }
-.nav button:checked .nav-icon { color: @plane_accent; }
-.nav button.nav-new { margin-bottom: 4px; }
-.nav button.nav-new .nav-name, .nav button.nav-new .nav-icon { color: @plane_accent; font-weight: bold; }
+/* the top row's counts, as small chips; the keys button */
+button.count-btn { padding: 1px 9px; min-height: 22px; border-radius: 11px; font-size: 0.85em; background: transparent; border: 1px solid transparent; box-shadow: none; }
+button.count-btn.needs { background: alpha(@plane_warn, 0.18); color: @plane_warn; }
+button.count-btn.turn { background: alpha(@plane_accent, 0.14); color: @plane_accent; }
+button.keys-btn { min-width: 26px; min-height: 26px; padding: 0; border-radius: 13px; background: transparent; border: none; box-shadow: none; color: @plane_dim; font-weight: bold; }
+button.keys-btn:hover { background: alpha(@plane_fg, 0.08); color: @plane_fg; }
+/* the nav, as Claude's: an icon and a word, a tint on the one you're in */
+.nav { padding: 2px 6px 4px 6px; }
+.nav button { min-height: 32px; padding: 0 10px; border-radius: 8px; background: transparent; border: none; box-shadow: none; color: @plane_fg; font-size: 1.04em; }
+.nav button:hover { background: alpha(@plane_fg, 0.06); }
+.nav button:checked { background: alpha(@plane_fg, 0.11); }
+.nav .nav-icon { color: mix(@plane_fg, @plane_dim, 0.4); }
+.nav button.nav-new { margin-bottom: 0; }
 .nav .nav-count { color: @plane_dim; font-size: 0.85em; }
-.nav .nav-count.warn { color: @plane_warn; font-weight: bold; }
-.nav .nav-key { color: @plane_dim; font-size: 0.85em; font-family: monospace; }
+.nav .nav-count.warn { color: @plane_warn; }
+.nav .nav-key { color: alpha(@plane_dim, 0.7); font-size: 0.85em; font-family: monospace; }
 list.sessions row .where { color: @plane_dim; font-size: 0.85em; }
-/* the right panel and its rail, as in Claude's right pane; see-through like the sidebar */
-.rail { padding: 6px 3px; border-left: 1px solid @plane_outline; background: alpha(@term_bg, 0.8); }
-.rail button { min-width: 30px; min-height: 30px; padding: 0; border-radius: 7px; background: transparent; border: none; box-shadow: none; color: @plane_dim; }
-.rail button:hover { background: mix(@term_0, @plane_fg, 0.1); color: @plane_fg; }
-.rail button.on { background: alpha(@plane_accent, 0.18); color: @plane_accent; }
+/* the right panel, as in Claude's right pane; see-through like the sidebar */
 .panel { background: alpha(@term_bg, 0.8); color: @plane_fg; border-left: 1px solid @plane_outline; }
-.panel-head { padding: 8px 6px 8px 12px; border-bottom: 1px solid @plane_outline; }
+.panel-head { padding: 6px 6px 4px 12px; }
 .panel-head button { min-width: 28px; min-height: 28px; padding: 0; border-radius: 7px; background: transparent; border: none; box-shadow: none; color: @plane_dim; }
 .panel-head button:hover { background: mix(@term_0, @plane_fg, 0.1); color: @plane_fg; }
 .panel-title { font-weight: bold; }
+/* its overview: sections with grey headings and plain rows, as Claude's pane */
+.ov { padding: 0 6px 12px 6px; }
+.ov-section { padding: 6px 0; }
+separator.ov-sep { background: alpha(@plane_fg, 0.08); min-height: 1px; margin: 2px 8px; }
+.ov-head { padding: 3px 8px; min-height: 0; }
+button.ov-head { background: transparent; border: none; box-shadow: none; border-radius: 6px; color: @plane_dim; }
+button.ov-head:hover { background: alpha(@plane_fg, 0.06); }
+.ov-title { color: @plane_dim; font-size: 0.92em; }
+.ov-chev { color: @plane_dim; margin-left: 2px; }
+.ov-aside { color: @plane_dim; font-size: 0.9em; }
+.ov-count { font-size: 0.9em; }
+button.ov-row { background: transparent; border: none; box-shadow: none; border-radius: 8px; padding: 5px 8px; min-height: 0; color: @plane_fg; font-weight: normal; }
+button.ov-row:hover { background: alpha(@plane_fg, 0.06); }
+.ov-icon { color: @plane_dim; }
+button.ov-row.done .ov-text { color: @plane_dim; text-decoration-line: line-through; }
+button.ov-row.ov-dim .ov-text { color: @plane_dim; }
+.ov-empty { color: @plane_dim; padding: 4px 8px; }
 .panel-subject { color: @plane_dim; font-size: 0.85em; }
 .panel-page { padding: 10px 12px; }
 .panel-count { color: @plane_fg; font-weight: bold; }
@@ -178,20 +189,20 @@ button.preview-chip.on { background: alpha(@plane_accent, 0.2); border-color: @p
 .sidebar button:active, .files-page button:active, .file button:active, .file-message button:active, .empty button:active, notebook > header tabs > tab:active, popover.files-pop button:active, popover.name-pop button:active {
   transform: scale(0.97); box-shadow: none; background-color: mix(@term_0, black, 0.3);
 }
-.nav button:hover { transform: none; box-shadow: none; outline-color: transparent; }
+.nav button:hover, .sidebar button.count-btn:hover, .sidebar button.keys-btn:hover { transform: none; box-shadow: none; outline-color: transparent; }
 list.sessions row, .files-page listview > row {
   transition: background-color 120ms ease-out, box-shadow 120ms ease-out, outline-color 120ms ease-out;
   outline: 1px solid transparent; outline-offset: -1px;
 }
-list.sessions row:hover:not(.note), .files-page listview > row:hover {
-  background-color: mix(@term_0, @plane_fg, 0.06); outline-color: alpha(@plane_accent, 0.75); box-shadow: 0 2px 6px alpha(black, 0.35);
-}
-list.sessions row:selected:hover { background-color: mix(@term_0, @plane_fg, 0.1); }
+list.sessions row:hover:not(.note), .files-page listview > row:hover { background-color: alpha(@plane_fg, 0.05); }
+list.sessions row:selected:hover { background-color: alpha(@plane_fg, 0.12); }
 list.sessions row.pressed, .files-page listview > row.pressed, .files-page row .pressed { background-color: mix(@term_0, black, 0.3); box-shadow: none; }
 .more-above, .more-below { font-size: 0.85em; padding: 0 12px; }
-.details-frame { border-top: 1px solid @plane_outline; }
-.details { padding: 6px 12px 4px 12px; min-height: 118px; }
-.details .name { font-weight: bold; font-size: 1.05em; }
+/* the selected row's details: a card at the foot of the list, like Claude's notices there */
+.details-frame { margin: 4px 8px 2px 8px; background: alpha(@plane_fg, 0.045); border-radius: 10px; }
+.details { padding: 8px 12px 6px 12px; min-height: 96px; }
+.details .name { font-weight: bold; }
+.sidebar-foot { padding: 6px 0 8px 0; border-top: 1px solid alpha(@plane_fg, 0.06); margin-top: 4px; }
 .message { padding: 2px 12px; min-height: 22px; }
 .confirm { padding: 4px 12px; }
 .confirm .question { color: @plane_warn; font-weight: bold; }
@@ -208,6 +219,13 @@ list.sessions row.pressed, .files-page listview > row.pressed, .files-page row .
    gives a non-wide handle a few pixels each side to grab) */
 paned > separator { background: @plane_outline; background-image: none; min-width: 1px; min-height: 1px; padding: 0; border: none; box-shadow: none; margin: 0; }
 notebook > header { background: alpha(@term_bg, 0.8); border: none; box-shadow: none; }
+/* over the open tab, as Claude's: its name and ⋯, the panel's button on the right */
+.work-head { background: alpha(@term_bg, 0.8); padding: 7px 8px 7px 18px; min-height: 30px; border-bottom: 1px solid alpha(@plane_fg, 0.06); }
+.work-title { color: @plane_fg; font-size: 1.07em; }
+.work-head menubutton.work-more > button { min-width: 28px; min-height: 28px; padding: 0 4px; border-radius: 7px; background: transparent; border: none; box-shadow: none; color: @plane_dim; font-weight: bold; }
+.work-head button.work-icon { min-width: 30px; min-height: 30px; padding: 0; border-radius: 7px; background: transparent; border: none; box-shadow: none; color: @plane_dim; }
+.work-head menubutton.work-more > button:hover, .work-head menubutton.work-more > button:checked, .work-head button.work-icon:hover { background: alpha(@plane_fg, 0.08); color: @plane_fg; }
+.pill-menu separator { margin: 4px 6px; background: alpha(@plane_fg, 0.08); min-height: 1px; }
 notebook > header tabs > tab { background: transparent; color: @plane_dim; padding: 4px 6px 4px 12px; min-height: 22px; border: none; }
 notebook > header tabs > tab:checked { background: alpha(@term_0, 0.9); color: @plane_fg; box-shadow: inset 0 -2px @plane_accent; }
 notebook > header tabs > tab:hover:not(:checked) { background: alpha(@term_0, 0.5); }
@@ -226,46 +244,57 @@ textview.chat-text text selection, textview.composer-text text selection { backg
 .chat-bottom { padding: 2px 0 14px 0; }
 .chat-status-row { padding: 2px 8px 4px 8px; }
 .chat-status { color: @plane_dim; }
-.composer { background: @term_0; border: 1px solid @plane_outline; border-radius: 12px; padding: 8px 8px 6px 12px; }
-.composer.focused { border-color: alpha(@plane_accent, 0.8); }
-textview.composer-text, textview.composer-text text { background: transparent; color: @plane_fg; }
-.composer-placeholder { color: @plane_dim; }
-.chat-bottom button { min-height: 26px; padding: 0 12px; border-radius: 8px; box-shadow: none; background-image: none; text-shadow: none; outline: none; }
-.chat-bottom button.chat-tool { background: transparent; color: @plane_dim; border: 1px solid @plane_outline; }
-.chat-bottom button.chat-tool:hover { color: @plane_fg; background: mix(@term_0, @plane_fg, 0.08); }
-.chat-bottom button.chat-send { background: @plane_primary; color: @plane_on_primary; border: 1px solid @plane_primary; font-weight: bold; }
-.chat-bottom button.chat-send:hover { background: mix(@plane_primary, white, 0.12); }
-.chat-bottom button.chat-send:disabled { background: alpha(@plane_dim, 0.2); color: @plane_dim; border-color: transparent; }
-.chat-bottom button.chat-stop { background: transparent; color: @plane_bad; border: 1px solid alpha(@plane_bad, 0.6); }
-.chat-bottom button.chat-stop:hover { background: alpha(@plane_bad, 0.12); }
-.chat-bottom menubutton.chat-pill > button { background: transparent; color: @plane_dim; border: 1px solid transparent; padding: 2px 8px; min-height: 0; }
-.chat-bottom menubutton.chat-pill > button:hover, .chat-bottom menubutton.chat-pill > button:checked { color: @plane_fg; background: mix(@term_0, @plane_fg, 0.08); border-color: @plane_outline; }
-.chat-bottom menubutton.chat-pill > button:disabled { color: alpha(@plane_dim, 0.5); }
-.chat-bottom .chat-pills { margin-left: -6px; }
-.pill-menu { padding: 4px; min-width: 260px; }
-.pill-menu-inline { background: @plane_bg; border: 1px solid @plane_outline; border-radius: 8px; }
-.pill-menu-title { color: @plane_dim; font-size: 0.85em; padding: 2px 8px 4px 8px; }
-.pill-menu button.pill-row { padding: 6px 8px; border-radius: 6px; }
-.pill-menu button.pill-row.current { background: alpha(@plane_primary, 0.14); }
+/* the reply box and the line under it, as Claude's: a softly lighter box with a faint edge,
+   + on the left, a round send on the right; under it plain words, no frames */
+.composer { background: mix(@term_0, @plane_fg, 0.05); border: 1px solid alpha(@plane_fg, 0.09); border-radius: 14px; padding: 7px 7px 7px 6px; }
+.composer.focused { border-color: alpha(@plane_fg, 0.2); }
+textview.composer-text, textview.composer-text text { background: transparent; color: @plane_fg; font-size: 1.07em; }
+.composer-placeholder { color: @plane_dim; font-size: 1.07em; }
+.chat-bottom button { box-shadow: none; background-image: none; text-shadow: none; outline: none; }
+.composer menubutton.composer-add > button { min-width: 32px; min-height: 32px; padding: 0; border-radius: 16px; background: transparent; border: none; color: @plane_dim; }
+.composer menubutton.composer-add > button:hover, .composer menubutton.composer-add > button:checked { background: alpha(@plane_fg, 0.08); color: @plane_fg; }
+.composer button.chat-send, .composer button.chat-stop { min-width: 32px; min-height: 32px; padding: 0; border-radius: 16px; border: none; }
+.composer button.chat-send { background: alpha(@plane_fg, 0.08); color: @plane_dim; }
+.composer button.chat-send.ready { background: @plane_primary; color: @plane_on_primary; }
+.composer button.chat-send.ready:hover { background: mix(@plane_primary, white, 0.12); }
+.composer button.chat-send:disabled { background: transparent; color: alpha(@plane_dim, 0.5); }
+.composer button.chat-stop { background: @plane_fg; color: @plane_bg; }
+.composer button.chat-stop:hover { background: mix(@plane_fg, @plane_bad, 0.25); }
+.chat-foot-line { padding: 4px 2px 0 2px; }
+.chat-foot-line button.chat-foot, .chat-foot-line menubutton.chat-foot > button { min-height: 26px; padding: 0 7px; border-radius: 7px; background: transparent; border: none; color: mix(@plane_fg, @plane_dim, 0.35); font-size: 0.97em; }
+.chat-foot-line button.chat-foot:hover, .chat-foot-line menubutton.chat-foot > button:hover, .chat-foot-line menubutton.chat-foot > button:checked { background: alpha(@plane_fg, 0.07); color: @plane_fg; }
+.chat-foot-line menubutton.chat-foot-dim > button { color: @plane_dim; }
+.chat-foot-line menubutton.chat-foot > button:disabled { color: alpha(@plane_dim, 0.55); }
+.chat-foot-line image { color: inherit; -gtk-icon-size: 15px; }
+/* the menus over the box, as Claude's: a rounded card, a tick on the current choice */
+popover.chat-pop > contents { background: @plane_bg_alt; color: @plane_fg; border: 1px solid alpha(@plane_fg, 0.1); border-radius: 12px; padding: 5px; box-shadow: 0 8px 24px alpha(black, 0.45); }
+.pill-menu { min-width: 270px; }
+.pill-menu-inline { background: @plane_bg_alt; border: 1px solid alpha(@plane_fg, 0.1); border-radius: 12px; padding: 5px; }
+.pill-menu-title { color: @plane_dim; font-size: 0.85em; padding: 4px 10px 4px 10px; }
+.pill-menu button.pill-row { padding: 7px 10px; border-radius: 8px; background: transparent; border: none; box-shadow: none; }
+.pill-menu button.pill-row:hover { background: alpha(@plane_fg, 0.07); }
+.pill-menu button.pill-row.current { background: transparent; }
+.pill-menu button.pill-row.current:hover { background: alpha(@plane_fg, 0.07); }
+.pill-menu button.pill-row image { color: @plane_dim; }
 .pill-row-name { color: @plane_fg; }
 .pill-row-desc { color: @plane_dim; font-size: 0.85em; }
-.pill-row-tick { color: @plane_primary; font-weight: bold; }
-.ask-card { background: mix(@term_0, @plane_warn, 0.05); border: 1px solid alpha(@plane_warn, 0.55); border-radius: 12px; }
-.ask-body { padding: 10px 12px 8px 12px; }
-.ask-title { color: @plane_warn; font-weight: bold; font-size: 0.85em; letter-spacing: 1px; }
+.pill-row-tick { color: @plane_fg; }
+.ask-card { background: mix(@term_0, @plane_fg, 0.05); border: 1px solid alpha(@plane_warn, 0.45); border-radius: 14px; }
+.ask-body { padding: 12px 14px 10px 14px; }
+.ask-title { color: @plane_warn; font-weight: bold; font-size: 0.85em; }
 .ask-text { color: @plane_fg; }
 .ask-question { font-weight: bold; }
 .ask-code { font-family: monospace; font-size: 0.9em; background: alpha(@term_bg, 0.7); color: @term_7; padding: 6px 8px; border-radius: 6px; }
 .ask-options { margin-top: 4px; }
-.ask-options button.ask-option { background: @term_0; color: @plane_fg; border: 1px solid @plane_outline; border-radius: 8px; padding: 6px 10px; min-height: 0; }
-.ask-options button.ask-option:hover, .ask-options button.ask-option:focus-visible { border-color: @plane_accent; background: mix(@term_0, @plane_fg, 0.06); }
-.ask-options button.ask-option.selected { border-color: alpha(@plane_accent, 0.6); }
+.ask-options button.ask-option { background: transparent; color: @plane_fg; border: 1px solid alpha(@plane_fg, 0.09); border-radius: 10px; padding: 7px 10px; min-height: 0; }
+.ask-options button.ask-option:hover, .ask-options button.ask-option:focus-visible { border-color: alpha(@plane_fg, 0.2); background: alpha(@plane_fg, 0.07); }
+.ask-options button.ask-option.selected { border-color: alpha(@plane_fg, 0.24); background: alpha(@plane_fg, 0.05); }
 .ask-num { color: @plane_dim; font-family: monospace; font-weight: bold; min-width: 14px; }
 .ask-label { font-weight: bold; }
 .ask-desc { color: @plane_dim; font-size: 0.9em; }
 .ask-hint { color: @plane_dim; font-size: 0.85em; }
-.ask-card entry { background: @term_0; color: @plane_fg; border: 1px solid @plane_outline; }
-.ask-card entry:focus-within { border-color: @plane_accent; }
+.ask-card entry { background: alpha(@plane_fg, 0.05); color: @plane_fg; border: 1px solid alpha(@plane_fg, 0.12); border-radius: 8px; }
+.ask-card entry:focus-within { border-color: alpha(@plane_fg, 0.28); }
 button.float-btn { background: @term_0; color: @plane_fg; border: 1px solid @plane_outline; border-radius: 8px; padding: 2px 12px; min-height: 24px; box-shadow: 0 2px 6px alpha(black, 0.4); background-image: none; }
 button.float-btn:hover { border-color: @plane_accent; }
 popover.menu contents { background: @plane_bg_alt; color: @plane_fg; }

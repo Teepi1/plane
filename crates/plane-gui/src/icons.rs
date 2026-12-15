@@ -35,7 +35,7 @@ const ICONS: &[(&str, &str)] = &[
     // Source control: a branch leaving its trunk
     ("branch", r#"<path d="M4.5 1.1a1.9 1.9 0 1 1 0 3.8 1.9 1.9 0 0 1 0-3.8zM4.5 11.1a1.9 1.9 0 1 1 0 3.8 1.9 1.9 0 0 1 0-3.8zM11.5 2.6a1.9 1.9 0 1 1 0 3.8 1.9 1.9 0 0 1 0-3.8zM3.8 3h1.4v10H3.8z"/><path d="M10.8 5.5h1.4v.6c0 2.4-1.9 4.3-4.3 4.3H5.2V9h2.7c1.6 0 2.9-1.3 2.9-2.9z"/>"#),
     ("folder", r#"<path fill-rule="evenodd" d="M1 3.5A1.5 1.5 0 0 1 2.5 2h3.6l1.6 1.6h5.8A1.5 1.5 0 0 1 15 5.1v7.4a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 1 12.5zm1.5-.1a.1.1 0 0 0-.1.1v9a.1.1 0 0 0 .1.1h11a.1.1 0 0 0 .1-.1V5.1a.1.1 0 0 0-.1-.1H7.1L5.5 3.4z"/>"#),
-    // the right panel's rail: Tasks (a checklist), Changes (plus over minus), Environment
+    // the right panel's views: Tasks (a checklist), Changes (plus over minus), Environment
     // (a stack of layers), and its header's pop out, dock and close
     ("tasks", r#"<path d="M1.7 3.3 2.8 2.2 4 3.4 6.2 1.2l1.1 1.1L4 5.6zM1.7 9.3l1.1-1.1L4 9.4l2.2-2.2 1.1 1.1L4 11.6zM8.5 2.6H15v1.6H8.5zM8.5 8.6H15v1.6H8.5z"/><path d="M2 13.3h4v1.6H2zM8.5 13.3H15v1.6H8.5z" opacity=".6"/>"#),
     ("changes", r#"<path d="M4.2 1.5h1.6v2.7h2.7v1.6H5.8v2.7H4.2V5.8H1.5V4.2h2.7zM7.5 11.4h7v1.6h-7z"/><path d="M13.8 1 15 2.2 2.2 15 1 13.8z" opacity=".55"/>"#),
@@ -48,6 +48,26 @@ const ICONS: &[(&str, &str)] = &[
     ("popout", r#"<path d="M9 1h6v6h-1.6V3.7L8.6 8.5 7.5 7.4l4.8-4.8H9zM2.5 3H7v1.6H2.6v8.8h8.8V9H13v4.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 1 13.5v-9A1.5 1.5 0 0 1 2.5 3z"/>"#),
     ("dock", r#"<path fill-rule="evenodd" d="M2.5 2h11A1.5 1.5 0 0 1 15 3.5v9a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 1 12.5v-9A1.5 1.5 0 0 1 2.5 2zm7 1.6v8.8h3.9a.1.1 0 0 0 .1-.1V3.7a.1.1 0 0 0-.1-.1z"/>"#),
     ("close", r#"<path d="M3.6 2.5 8 6.9l4.4-4.4 1.1 1.1L9.1 8l4.4 4.4-1.1 1.1L8 9.1l-4.4 4.4-1.1-1.1L6.9 8 2.5 3.6z"/>"#),
+    // the reply box, as in Claude's: send (an arrow up), stop (a square), the terminal (a
+    // window with a prompt), the session's project (a book)
+    ("send", r#"<path d="M8 1.8 13.6 7.4l-1.2 1.2-3.55-3.55V14.2h-1.7V5.05L3.6 8.6 2.4 7.4z"/>"#),
+    ("stop", r#"<path d="M5.2 4h5.6A1.2 1.2 0 0 1 12 5.2v5.6a1.2 1.2 0 0 1-1.2 1.2H5.2A1.2 1.2 0 0 1 4 10.8V5.2A1.2 1.2 0 0 1 5.2 4z"/>"#),
+    ("terminal", r#"<path fill-rule="evenodd" d="M2.5 2h11A1.5 1.5 0 0 1 15 3.5v9a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 1 12.5v-9A1.5 1.5 0 0 1 2.5 2zm0 1.4a.1.1 0 0 0-.1.1v9a.1.1 0 0 0 .1.1h11a.1.1 0 0 0 .1-.1v-9a.1.1 0 0 0-.1-.1z"/><path d="M4.1 5.7 5.1 4.7 8 7.6 5.1 10.5 4.1 9.5 6 7.6zM8.6 9.4h3.3v1.4H8.6z"/>"#),
+    ("repo", r#"<path fill-rule="evenodd" d="M3.6 1H13.4v11.2H4.3a.8.8 0 0 0 0 1.6h9.1V15.2H4.3A2.2 2.2 0 0 1 2.1 13V2.5A1.5 1.5 0 0 1 3.6 1zm0 1.4a.1.1 0 0 0-.1.1v8.4a2.2 2.2 0 0 1 .8-.1H12V2.4z"/>"#),
+    // the permission modes: Manual (a shield), Accept edits (a pencil), Auto (⏵⏵), Bypass (a
+    // warning); Plan uses the page above
+    ("mode-manual", r#"<path fill-rule="evenodd" d="M8 .8 14 3.1v4.5c0 3.4-2.5 6.3-6 7.6-3.5-1.3-6-4.2-6-7.6V3.1zm0 1.7L3.6 4.2v3.4c0 2.5 1.8 4.7 4.4 5.9 2.6-1.2 4.4-3.4 4.4-5.9V4.2z"/>"#),
+    ("mode-edits", r#"<path fill-rule="evenodd" d="M11.2 1.4a1.5 1.5 0 0 1 2.1 0l1.3 1.3a1.5 1.5 0 0 1 0 2.1L5.4 14 1.3 14.7 2 10.6zm1.05 1.2L3.4 11.4l-.35 1.55 1.55-.35 8.85-8.8z"/>"#),
+    ("mode-auto", r#"<path d="M1.5 3.2 7.6 8l-6.1 4.8zM8.4 3.2 14.5 8l-6.1 4.8z"/>"#),
+    ("mode-bypass", r#"<path fill-rule="evenodd" d="M8 1.2 15.4 14.4H.6zm0 3L3.3 12.8h9.4zM7.3 6.4h1.4v3.7H7.3zm0 4.5h1.4v1.4H7.3z"/>"#),
+    // the panel's overview: a done task (a disc with a tick cut out), its outputs by kind
+    // (code, a picture, any other file), and the arrows that open a view and come back
+    ("done", r#"<path fill-rule="evenodd" d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1zm3.3 3.9 1.1 1.1-5.2 5.2-3-3 1.1-1.1 1.9 1.9z"/>"#),
+    ("code", r#"<path d="M5.2 3.6 6.3 4.7 3 8l3.3 3.3-1.1 1.1L.8 8zM10.8 3.6 15.2 8l-4.4 4.4-1.1-1.1L13 8 9.7 4.7z"/><path d="M8.7 2.2h1.5L7.3 13.8H5.8z" opacity=".75"/>"#),
+    ("image", r#"<path fill-rule="evenodd" d="M2.5 2h11A1.5 1.5 0 0 1 15 3.5v9a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 1 12.5v-9A1.5 1.5 0 0 1 2.5 2zm0 1.4a.1.1 0 0 0-.1.1v9a.1.1 0 0 0 .1.1h11a.1.1 0 0 0 .1-.1v-9a.1.1 0 0 0-.1-.1z"/><path d="M3.6 11.6 6.5 7.6l2.2 2.6 1.5-1.6 2.2 3z"/><circle cx="10.6" cy="5.8" r="1.2"/>"#),
+    ("file", r#"<path fill-rule="evenodd" d="M3.5 1h6.1L13 4.4v9.1a1.5 1.5 0 0 1-1.5 1.5h-8A1.5 1.5 0 0 1 2 13.5v-11A1.5 1.5 0 0 1 3.5 1zm0 1.4a.1.1 0 0 0-.1.1v11a.1.1 0 0 0 .1.1h8a.1.1 0 0 0 .1-.1V5.2H8.8V2.4z"/>"#),
+    ("back", r#"<path d="M10.2 2.6 11.4 3.8 7.2 8l4.2 4.2-1.2 1.2L4.8 8z"/>"#),
+    ("chevron", r#"<path d="M5.8 2.6 11.2 8l-5.4 5.4-1.2-1.2L8.8 8 4.6 3.8z"/>"#),
 ];
 
 /// The icon theme name for a state icon.

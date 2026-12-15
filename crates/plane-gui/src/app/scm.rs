@@ -154,6 +154,17 @@ pub(super) fn menu(r: &Value) -> [(&'static str, &'static str); 4] {
 }
 
 impl App {
+    /// Source control, on the project `dir` is in when it's listed there (a worktree's own
+    /// row before its main checkout's).
+    pub(super) fn show_source_for(self: &Rc<Self>, dir: &Path) {
+        let root = self.scm.repos.borrow().keys().filter(|r| dir.starts_with(r.as_str())).max_by_key(|r| r.len()).cloned();
+        self.set_view(View::Source);
+        if let Some(root) = root {
+            *self.pending_key.borrow_mut() = Some(format!("Git:{root}"));
+            self.sync();
+        }
+    }
+
     /// The Source control view's rows, by name.
     pub(super) fn scm_items(&self) -> Vec<Item> {
         let note = |text: &str| Item { key: "Note:Source".into(), kind: Kind::Note, section: Section::Source, sub: 10, depth: 0, obj: Value::String(text.into()) };

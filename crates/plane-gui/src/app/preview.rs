@@ -585,6 +585,14 @@ impl App {
         }
     }
 
+    /// Shows `path` in Preview, as a pick by hand: it stays for this session until another.
+    pub(super) fn preview_file(self: &Rc<Self>, path: PathBuf) {
+        let key = subject_key(self.panel_subject().as_ref());
+        self.panel.preview.chosen.borrow_mut().insert(key, Target::File(path.clone()));
+        self.show_target(Target::File(path));
+        self.set_panel(true, Some(super::panel::PView::Preview));
+    }
+
     fn show_target(self: &Rc<Self>, t: Target) {
         let pv = &self.panel.preview;
         pv.address.set_text(&t.shown(&self.home));
