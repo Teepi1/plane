@@ -633,7 +633,8 @@ const PILL_EFFORTS = [["low", "Low"], ["medium", "Medium"], ["high", "High"], ["
 function chatView(id, wake) {
   let items = [], base = 0, pending = [], prompt = null, info = "", planOpen = false, atts = [];
   let typed = null, lostMenu;  // typed {sig, i, text}: the answer being typed for "Type something."
-  let mode = "", effort = "", model = "";  // what the session is on: its footer, its transcript
+  let mode = "", effort = "", model = "";  // what the session is on: its footer, its transcript, its status line
+  let seen = {};  // what the status line and the screen said last: a change in either wins
   const typingAnswer = () => !!typed && !!document.activeElement && document.activeElement.id === "typedIn";
   const open = new Set();
   const openedAt = Date.now();
@@ -710,13 +711,14 @@ function chatView(id, wake) {
     const modes = mode && !PILL_MODES.includes(mode) ? [...PILL_MODES, mode] : PILL_MODES;
     const cur = PILL_MODELS.find(([a, n]) => a !== "default" && (model === n || model.startsWith(n + " ")));
     const eff = PILL_EFFORTS.find(([k]) => k === effort);
+    const effName = eff ? eff[1] : effort ? effort[0].toUpperCase() + effort.slice(1) : "";
     const pick = (name, shown, opts, now, off, tip) => `<label class="pill${off ? " off" : ""}" title="${esc(tip)}"><span>${esc(shown)}</span>
       <select data-pill="${name}" aria-label="${esc(tip)}" ${off ? "disabled" : ""}>${now ? "" : `<option selected disabled value="">${esc(shown)}</option>`}
       ${opts.map(([v, t]) => `<option value="${esc(v)}" ${v === now ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></label>`;
     return pick("mode", mode ? `${/^(Manual|Plan)$/.test(mode) ? "⏸\uFE0E" : "⏵⏵"} ${mode}` : "Mode", modes.map(m => [m, m]), mode, false, "Permission mode")
       + pick("model", model || "Model", [...PILL_MODELS.map(([a, n]) => [a, n]), ["more", "More models…"]], cur ? cur[0] : "", working,
         working ? "Model: change it once Claude is done" : "Model (also your default for new sessions)")
-      + pick("effort", eff ? `${eff[1]} effort` : "Effort", PILL_EFFORTS, eff ? effort : "", working,
+      + pick("effort", effName ? `${effName} effort` : "Effort", PILL_EFFORTS, eff ? effort : "", working,
         working ? "Effort: change it once Claude is done" : "Effort: faster to smarter");
   }
   function renderPills() {
@@ -824,8 +826,20 @@ function chatView(id, wake) {
       else items = items.slice(0, v.start - base).concat(v.items);
       renderChat();
     },
+    status(v) {
+      let changed = false;
+      if (v.effort && v.effort !== seen.effort) { effort = v.effort; changed = true; }
+      if (v.model && v.model !== seen.model) { model = v.model; changed = true; }
+      seen = { ...v, screenEffort: seen.screenEffort };
+      if (changed) renderPills();
+    },
     screen(v) {
-      if ((v.mode && v.mode !== mode) || (v.effort && v.effort !== effort)) { mode = v.mode || mode; effort = v.effort || effort; renderPills(); }
+      // the effort line shows on Claude's screen only for a while after a change, and the
+      // server keeps the last one it saw: it counts when it changes, not every time it comes
+      let changed = false;
+      if (v.mode && v.mode !== mode) { mode = v.mode; changed = true; }
+      if (v.effort && v.effort !== seen.screenEffort) { effort = v.effort; seen.screenEffort = v.effort; changed = true; }
+      if (changed) renderPills();
       const before = prompt && prompt.sig;
       prompt = v.prompt;
       const now = prompt && prompt.sig;

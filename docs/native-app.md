@@ -183,9 +183,16 @@ app's do:
   picked; Shift+Tab in the reply box steps to the next one, as in Claude.
 - **Model:** Default, Opus, Fable, Sonnet or Haiku, sent as `/model NAME`. As in Claude, that
   also makes it your default for new sessions. *More models…* opens Claude's own list as a
-  card. The menu shows the model from the session's last reply or switch.
-- **Effort:** Low to Max, sent as `/effort LEVEL` (also kept as your default). Claude shows
-  the level only for a while after it changes, so the menu shows the last one seen.
+  card.
+- **Effort:** Low to Max, sent as `/effort LEVEL` (also kept as your default).
+
+The model and effort shown are the ones Claude Code last gave its status line: `plane
+statusline` keeps them for each session in `~/.cache/plane/status/`, and Claude reruns its
+status line when the chat attaches, so they show within a second. Claude shows the effort
+over its input box only for a few seconds after a change, which is why the screen alone
+isn't enough. With some other status line (and no `plane statusline` in it, see the
+README's *Usage bars*), the model comes from the session's last reply or switch and the
+effort from its screen, when it has shown it. The Environment view lists both.
 
 Model and effort wait while Claude works: typed then, they'd queue as a message.
 

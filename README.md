@@ -219,7 +219,9 @@ instead of waiting.
 ## Usage bars
 
 Claude Code passes your rate-limit usage to its status line command. `plane statusline`
-records it for the sidebar and prints a short `5h 42% · wk 67%` status line. `--claude`
+records it for the sidebar and prints a short `5h 42% · wk 67%` status line. It also notes
+each session's model and effort level (in `~/.cache/plane/status/`), which the app and the
+phone show under the message box. `--claude`
 sets this up when you don't have a status line yet. If you already have one, give the
 same input to both and keep your own output:
 

@@ -379,6 +379,15 @@ pub const MODELS: [(&str, &str, &str); 5] = [
 /// The effort levels `/effort` takes, lowest first, and how to show each.
 pub const EFFORTS: [(&str, &str); 5] = [("low", "Low"), ("medium", "Medium"), ("high", "High"), ("xhigh", "Extra high"), ("max", "Max")];
 
+/// An effort level as Claude names it ("xhigh" → "Extra high"); one this list doesn't know
+/// yet with a capital ("ultra" → "Ultra").
+pub fn effort_name(level: &str) -> String {
+    match EFFORTS.iter().find(|(k, _)| *k == level) {
+        Some((_, n)) => (*n).to_owned(),
+        None => level.chars().take(1).flat_map(char::to_uppercase).chain(level.chars().skip(1)).collect(),
+    }
+}
+
 /// The bottom lines that aren't blank, last first.
 fn bottom(screen: &[String], n: usize) -> impl Iterator<Item = &str> {
     screen.iter().rev().map(|l| l.trim()).filter(|l| !l.is_empty()).take(n)
@@ -536,6 +545,9 @@ mod tests {
         assert_eq!(effort(&screen("mode-plan")), None, "Claude shows it only for a while");
         assert_eq!(effort(&["  ◐ medium · /effort".to_owned(), "❯".to_owned()]).as_deref(), Some("medium"));
         assert_eq!(effort(&screen("question")), None);
+        assert_eq!(effort_name("xhigh"), "Extra high");
+        assert_eq!(effort_name("ultra"), "Ultra");
+        assert_eq!(effort_name(""), "");
         assert_eq!(banner_model(&screen("mode-plan")).as_deref(), Some("Opus 5.5"));
         assert_eq!(banner_model(&["❯ hi".to_owned(), "  ⏸ plan mode on".to_owned()]), None);
     }

@@ -253,13 +253,20 @@ pub(super) struct ChatView {
     mode_btn: gtk::MenuButton,
     model_btn: gtk::MenuButton,
     effort_btn: gtk::MenuButton,
-    /// What the session is on: its permission mode and effort as its screen last showed
-    /// them, and its model as the transcript (or the welcome banner) says.
+    /// What the session is on: its permission mode as its screen last showed it; its effort
+    /// and model as its status line, its screen or its transcript last said (a change in any
+    /// of them wins).
     mode_now: RefCell<String>,
     /// Modes seen that Shift+Tab doesn't always offer ("Bypass permissions").
     modes_extra: RefCell<Vec<String>>,
     model_now: RefCell<String>,
     effort_now: RefCell<String>,
+    /// What the status line said last (effort, model) and the transcript's model: each is
+    /// applied when it changes, so neither undoes a newer change from the other.
+    status_seen: RefCell<(String, String)>,
+    transcript_model: RefCell<String>,
+    /// The effort Claude's screen showed last (it shows it for a few seconds after a change).
+    screen_effort: RefCell<String>,
     /// Bumped by each mode switch: a switch under way stops when a newer one starts.
     switching: Cell<u64>,
     // the transcript
@@ -486,6 +493,9 @@ impl ChatView {
             modes_extra: RefCell::default(),
             model_now: RefCell::default(),
             effort_now: RefCell::default(),
+            status_seen: RefCell::default(),
+            transcript_model: RefCell::default(),
+            screen_effort: RefCell::default(),
             switching: Cell::new(0),
             sid: RefCell::new(sid.to_owned()),
             chat: RefCell::new(Arc::new(Mutex::new(chat))),
@@ -1011,6 +1021,7 @@ impl ChatView {
         self.reading.set(true);
         let chat = self.chat.borrow().clone();
         let generation = self.generation.get();
+        let (cache, sid) = (app.env.cache.clone(), self.sid.borrow().clone());
         let weak = Rc::downgrade(self);
         app.off_thread(
             move || {
@@ -1019,9 +1030,9 @@ impl ChatView {
                     let (start, items) = c.since(from);
                     (c.first(), start, items)
                 });
-                (update, c.model().to_owned())
+                (update, c.model().to_owned(), plane_core::chat::status_line(&cache, &sid))
             },
-            move |_, (update, model)| {
+            move |_, (update, model, status)| {
                 let Some(cv) = weak.upgrade() else { return };
                 if cv.generation.get() != generation {
                     return;
@@ -1030,10 +1041,7 @@ impl ChatView {
                 if let Some((first, start, items)) = update {
                     cv.apply(first, start, items);
                 }
-                if !model.is_empty() && *cv.model_now.borrow() != model {
-                    *cv.model_now.borrow_mut() = model;
-                    cv.show_pills();
-                }
+                cv.take_status(model, status);
             },
         );
     }
@@ -1898,8 +1906,11 @@ impl ChatView {
             *self.mode_now.borrow_mut() = m;
         }
         if let Some(e) = prompt::effort(lines) {
-            changed |= *self.effort_now.borrow() != e;
-            *self.effort_now.borrow_mut() = e;
+            if *self.screen_effort.borrow() != e {
+                changed |= *self.effort_now.borrow() != e;
+                *self.effort_now.borrow_mut() = e.clone();
+                *self.screen_effort.borrow_mut() = e;
+            }
         }
         if self.model_now.borrow().is_empty() {
             if let Some(m) = prompt::banner_model(lines) {
@@ -1913,6 +1924,30 @@ impl ChatView {
             b.set_sensitive(free);
         }
         self.mode_btn.set_sensitive(!self.ended.get());
+        if changed {
+            self.show_pills();
+        }
+    }
+
+    /// The effort and model from the transcript and the status line (`plane statusline`): each
+    /// counts when it changes there.
+    fn take_status(&self, transcript_model: String, (effort, model): (String, String)) {
+        let mut changed = false;
+        if !transcript_model.is_empty() && *self.transcript_model.borrow() != transcript_model {
+            *self.transcript_model.borrow_mut() = transcript_model.clone();
+            changed |= *self.model_now.borrow() != transcript_model;
+            *self.model_now.borrow_mut() = transcript_model;
+        }
+        let seen = self.status_seen.borrow().clone();
+        if !effort.is_empty() && seen.0 != effort {
+            changed |= *self.effort_now.borrow() != effort;
+            *self.effort_now.borrow_mut() = effort.clone();
+        }
+        if !model.is_empty() && seen.1 != model {
+            changed |= *self.model_now.borrow() != model;
+            *self.model_now.borrow_mut() = model.clone();
+        }
+        *self.status_seen.borrow_mut() = (effort, model);
         if changed {
             self.show_pills();
         }
@@ -1938,9 +1973,10 @@ impl ChatView {
         let model = self.model_now.borrow();
         set(&self.model_btn, if model.is_empty() { "Model" } else { &model });
         let effort = self.effort_now.borrow();
-        // the level alone, short ("Extra" for Extra high), as under Claude's box
-        let name = prompt::EFFORTS.iter().find(|(k, _)| *k == effort.as_str()).map(|(_, n)| n.split(' ').next().unwrap_or(n));
-        set(&self.effort_btn, name.unwrap_or("Effort"));
+        // the level alone, short ("Extra" for Extra high), as under Claude's box; a level this
+        // list doesn't know yet as Claude names it
+        let name = prompt::effort_name(&effort);
+        set(&self.effort_btn, name.split(' ').next().filter(|n| !n.is_empty()).unwrap_or("Effort"));
     }
 
     /// The round button: Stop while Claude works and the box is empty, as in Claude; Send

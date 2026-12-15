@@ -8,7 +8,7 @@
   plane focus left|right|up|down  move focus between Plane's panes (Super+arrows)
   plane handoff add --title T     queue a handoff prompt read from stdin (--folder F files it)
   plane handoff folders           list this project's handoff folders
-  plane statusline                Claude Code statusLine command; records usage
+  plane statusline                Claude Code statusLine command; records usage, model, effort
   plane track start|prompt|end    Claude Code hook: keep the ledger of running sessions
   plane recover                   at login: notify about interrupted sessions + handoffs
   plane web [--port 8377]         the phone app's server (see planeweb.py)
@@ -38,6 +38,8 @@ DISCARD_KEEP_DAYS = 14
 FOLDERS = DATA / "folders.json"  # project path -> its handoff folders, in the order they're listed
 CACHE = HOME / ".cache/plane"
 USAGE = CACHE / "usage.json"
+STATUS = CACHE / "status"  # <session id>.json: the effort and model its status line last got
+STATUS_KEEP_DAYS = 30
 NOTES = CACHE / "notes.json"    # session id -> id of its "your turn"/"needs you" notification
 LIVE = DATA / "live"  # one file per session that was running; one left behind = interrupted
 RUNTIME = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"))
@@ -218,11 +220,45 @@ def _window(rl, *names):
     return None
 
 
+def note_status(payload):
+    """Keep what Claude Code told the status line about this session: its effort level and
+    model. Claude shows the effort over the input box only for a few seconds, so the app and
+    the phone read it from here. Written only when it changes."""
+    sid = str(payload.get("session_id") or "")
+    if not re.fullmatch(r"[0-9A-Za-z-]{8,64}", sid):
+        return
+    effort = payload.get("effort") if isinstance(payload.get("effort"), dict) else {}
+    model = payload.get("model") if isinstance(payload.get("model"), dict) else {}
+    rec = {"effort": str(effort.get("level") or ""), "modelId": str(model.get("id") or ""),
+           "model": str(model.get("display_name") or "")}
+    if not (rec["effort"] or rec["modelId"]):
+        return
+    path = STATUS / f"{sid}.json"
+    if read_json(path) == rec:
+        return
+    new = not path.exists()
+    write_json(path, rec)
+    if new:  # a session's first: clear out those of sessions long gone
+        cutoff = time.time() - STATUS_KEEP_DAYS * 86400
+        for old in STATUS.glob("*.json"):
+            try:
+                if old.stat().st_mtime < cutoff:
+                    old.unlink()
+            except OSError:
+                pass
+
+
 def cmd_statusline(_args):
     try:
         payload = json.load(sys.stdin)
     except ValueError:
         payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    try:
+        note_status(payload)
+    except OSError:
+        pass  # the status line itself still shows
     rl = payload.get("rate_limits") or payload.get("rateLimits")
     five = _window(rl, "five_hour", "fiveHour", "5h")
     week = _window(rl, "seven_day", "sevenDay", "weekly", "7d")
