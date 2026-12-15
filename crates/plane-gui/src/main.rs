@@ -1,8 +1,8 @@
-//! Plane as a native app: the sidebar beside tabs of built-in terminals.
+//! Plane as a native app: the sidebar beside tabs of built-in terminals. `plane open`
+//! starts it once it's built; `plane open --kitty` gives the older kitty window instead.
 //!
-//! Runs beside the kitty version until the switch (step 7): its window class is
-//! `plane-next`, it sends no notifications, and its refreshes write nothing. Only the
-//! actions you take write, the same way the Python sidebar's do (`tools/actions_check.py`).
+//! It keeps the session records and sends the desktop notifications, as the kitty sidebar
+//! did. While it runs, a kitty window leaves the notifications to it.
 //!
 //! One copy runs at a time: a second start asks the first to come forward, through the
 //! control socket that `plane-next open` and `plane-next focus` (Super+arrows) also use.
@@ -10,6 +10,7 @@
 mod app;
 mod editor;
 mod icons;
+mod notify;
 mod shot;
 mod store;
 mod term;
@@ -24,8 +25,9 @@ use gtk::prelude::*;
 use gtk::{gio, glib};
 use plane_core::control;
 
-/// Window class while this runs beside the kitty version (it becomes `plane` at the switch).
-const CLASS: &str = "plane-next";
+/// Window class: Plane's, so window rules, the app menu's launcher and `plane focus` find it.
+/// The kitty window is `plane-kitty`.
+pub(crate) const CLASS: &str = "plane";
 
 fn main() -> glib::ExitCode {
     if control::send("raise").is_some() {

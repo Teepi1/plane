@@ -32,6 +32,8 @@ const ICONS: &[(&str, &str)] = &[
     ("new", r#"<path d="M7.1 2h1.8v5.1H14v1.8H8.9V14H7.1V8.9H2V7.1h5.1z"/>"#),
     ("sessions", r#"<path fill-rule="evenodd" d="M2.5 2h11A1.5 1.5 0 0 1 15 3.5v2A1.5 1.5 0 0 1 13.5 7h-11A1.5 1.5 0 0 1 1 5.5v-2A1.5 1.5 0 0 1 2.5 2zm0 1.4a.1.1 0 0 0-.1.1v2a.1.1 0 0 0 .1.1h11a.1.1 0 0 0 .1-.1v-2a.1.1 0 0 0-.1-.1zM2.5 9h11a1.5 1.5 0 0 1 1.5 1.5v2a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 1 12.5v-2A1.5 1.5 0 0 1 2.5 9zm0 1.4a.1.1 0 0 0-.1.1v2a.1.1 0 0 0 .1.1h11a.1.1 0 0 0 .1-.1v-2a.1.1 0 0 0-.1-.1z"/><path d="M3.5 4h3v1h-3zM3.5 11h3v1h-3z"/>"#),
     ("plugins", r#"<path fill-rule="evenodd" d="M6.5 1a2 2 0 0 1 2 2v.5H11a1 1 0 0 1 1 1V7h.5a2 2 0 1 1 0 4H12v2.5a1 1 0 0 1-1 1H8.3v-.8a1.3 1.3 0 0 0-2.6 0v.8H3a1 1 0 0 1-1-1v-2.7h.8a1.3 1.3 0 0 0 0-2.6H2V4.5a1 1 0 0 1 1-1h1.5V3a2 2 0 0 1 2-2zm0 1.4a.6.6 0 0 0-.6.6v1.9H3.4v1.4a2.7 2.7 0 0 1 0 5.4v.9h1a2.7 2.7 0 0 1 5.2 0h1V9.6h1.9a.6.6 0 1 0 0-1.2h-1.9V4.9H7.1V3a.6.6 0 0 0-.6-.6z"/>"#),
+    // Source control: a branch leaving its trunk
+    ("branch", r#"<path d="M4.5 1.1a1.9 1.9 0 1 1 0 3.8 1.9 1.9 0 0 1 0-3.8zM4.5 11.1a1.9 1.9 0 1 1 0 3.8 1.9 1.9 0 0 1 0-3.8zM11.5 2.6a1.9 1.9 0 1 1 0 3.8 1.9 1.9 0 0 1 0-3.8zM3.8 3h1.4v10H3.8z"/><path d="M10.8 5.5h1.4v.6c0 2.4-1.9 4.3-4.3 4.3H5.2V9h2.7c1.6 0 2.9-1.3 2.9-2.9z"/>"#),
     ("folder", r#"<path fill-rule="evenodd" d="M1 3.5A1.5 1.5 0 0 1 2.5 2h3.6l1.6 1.6h5.8A1.5 1.5 0 0 1 15 5.1v7.4a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 1 12.5zm1.5-.1a.1.1 0 0 0-.1.1v9a.1.1 0 0 0 .1.1h11a.1.1 0 0 0 .1-.1V5.1a.1.1 0 0 0-.1-.1H7.1L5.5 3.4z"/>"#),
     // the right panel's rail: Tasks (a checklist), Changes (plus over minus), Environment
     // (a stack of layers), and its header's pop out, dock and close

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""plane: one kitty window for all your Claude Code sessions.
+"""plane: one window for all your Claude Code sessions.
 
-  plane open                      focus the Plane window, or launch it
-  plane sidebar                   the sidebar TUI (runs inside the Plane window)
-  plane start --cwd DIR           start a background session in the session pane
+  plane open [--kitty]            focus the Plane window, or launch it: the native app once
+                                  it's built (cargo build --release), else the kitty window
+  plane sidebar                   the kitty window's sidebar TUI (runs inside that window)
+  plane start --cwd DIR           start a background session in the kitty window's session pane
   plane focus left|right|up|down  move focus between Plane's panes (Super+arrows)
   plane handoff add --title T     queue a handoff prompt read from stdin (--folder F files it)
   plane handoff folders           list this project's handoff folders
@@ -19,6 +20,7 @@ import os
 import pty
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -41,7 +43,9 @@ LIVE = DATA / "live"  # one file per session that was running; one left behind =
 RUNTIME = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"))
 SOCK = RUNTIME / "plane-kitty.sock"
 PHONE_FLAG = RUNTIME / "plane-phone-open"  # touched by `plane web` while the app is open on a phone
-CLASS = "plane"
+CLASS = "plane-kitty"  # this kitty window's class; the native app's is APP_CLASS
+APP_CLASS = "plane"
+APP_SOCK = RUNTIME / "plane-next.sock"  # the native app's control socket (crates/plane-core/src/control.rs)
 SIDEBAR_COLS = 38
 SELF = str(Path(__file__).resolve())
 
@@ -119,7 +123,40 @@ def hypr_move_focus(direction):
 
 # ---------------------------------------------------------------- open
 
-def cmd_open(_args):
+def native_app():
+    """The native app's launcher, once built in this checkout (`cargo build --release`)."""
+    built = Path(SELF).parent / "target/release"
+    if (built / "plane-next").is_file() and (built / "plane-gui").is_file():
+        return built / "plane-next"
+    return None
+
+
+def app_send(cmd):
+    """One command to the running native app; its one-line answer, or None when it isn't running."""
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(2)
+            s.connect(str(APP_SOCK))
+            s.sendall(f"{cmd}\n".encode())
+            return s.makefile().readline().strip()
+    except OSError:
+        return None
+
+
+def app_notifies():
+    """The native app is running and sends the notifications (a build from before it did answers
+    something else), so this window leaves them to it rather than send each one twice."""
+    return app_send("notifies") == "yes"
+
+
+def cmd_open(args):
+    """Plane is the native app once it's built; `plane open --kitty` (or no build yet) opens
+    the kitty window instead."""
+    app = None if getattr(args, "kitty", False) else native_app()
+    if app:
+        subprocess.Popen([str(app), "open"], start_new_session=True, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return
     if any(c.get("class") == CLASS for c in hypr_clients()):
         hypr_focus(f"class:^({CLASS})$")
         return
@@ -147,6 +184,10 @@ def cmd_focus(args):
             active = json.loads(hypr("activewindow", "-j").stdout or "{}").get("class")
         except ValueError:
             active = None
+        if active == APP_CLASS:
+            if app_send(f"focus {args.dir}") != "ok":  # "edge": past its last pane
+                hypr_move_focus(args.dir)
+            return
         if active != CLASS:
             hypr_move_focus(args.dir)
             return
@@ -1302,7 +1343,7 @@ class Sidebar:
         self.msg, self.msg_at, self.msg_tone = text, time.time(), tone
 
     def notify_ready(self, h):
-        if phone_watching():  # the phone shows it
+        if phone_watching() or app_notifies():  # the phone shows it, or the native app sends it
             return
         subprocess.Popen(["notify-send", "-a", "Plane", "-i", "plane", "Handoff ready", h.get("title", "")],
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -1310,10 +1351,10 @@ class Sidebar:
     def notify_waiting(self, s, state):
         """Called on the poll thread. Skipped while you're looking at Plane, on this screen or
         in the phone app: it shows there."""
-        if phone_watching():
+        if phone_watching() or app_notifies():
             return
         try:
-            if json.loads(hypr("activewindow", "-j").stdout or "{}").get("class") == CLASS:
+            if json.loads(hypr("activewindow", "-j").stdout or "{}").get("class") in (CLASS, APP_CLASS):
                 return
         except ValueError:
             pass
@@ -1361,7 +1402,10 @@ class Sidebar:
 
     def clear_stale_notes(self):
         """At start: notifications from before a restart or reload can't be answered any more
-        (nothing is listening for their Open button), so take them all back."""
+        (nothing is listening for their Open button), so take them all back. Unless the native
+        app is running: the ones up are its own, and it's listening."""
+        if app_notifies():
+            return
         for nid in (read_json(NOTES, {}) or {}).values():
             close_notification(nid)
         NOTES.unlink(missing_ok=True)
@@ -2492,7 +2536,9 @@ def main():
     ap = argparse.ArgumentParser(prog="plane", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd")
-    sub.add_parser("open").set_defaults(fn=cmd_open)
+    op = sub.add_parser("open")
+    op.add_argument("--kitty", action="store_true", help="the kitty window, not the native app")
+    op.set_defaults(fn=cmd_open)
     sub.add_parser("sidebar").set_defaults(fn=cmd_sidebar)
     sub.add_parser("statusline").set_defaults(fn=cmd_statusline)
     st = sub.add_parser("start", help="start a background session (runs in the session pane)")

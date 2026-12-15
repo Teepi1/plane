@@ -16,7 +16,7 @@
 If you run several [Claude Code](https://claude.com/claude-code) sessions at once, they end
 up scattered across terminal tabs and windows, and it's easy to lose track of which one is
 working, which one is waiting on you, and which one you forgot about. Plane keeps them all in
-one [kitty](https://sw.kovidgoyal.net/kitty/) window:
+one window:
 
 - **See every session at a glance.** Each one shows whether it's *working*, *your turn* or
   *needs you* (blocked on a permission or a question).
@@ -47,16 +47,20 @@ one [kitty](https://sw.kovidgoyal.net/kitty/) window:
 
 <sub>Screenshots use made-up demo data. See <a href="docs/screenshots/make.py">docs/screenshots/make.py</a>.</sub>
 
-> **A native app is being built** in `crates/`: Plane as a GTK 4 app
-> in Rust, with built-in terminal tabs and an editor for the files sessions work on. It runs
-> beside this kitty version (as `plane-next`) until it's ready to replace it. See
-> [docs/native-app.md](docs/native-app.md).
+> **Plane is now a native app.** `plane open` starts the GTK 4 app in `crates/` once you've
+> built it: the same sidebar, sessions as a chat you can scroll and copy from (or as a
+> terminal), files you can edit, and a panel on the right, laid out like the Claude desktop
+> app. See [docs/native-app.md](docs/native-app.md). The rest of this README describes the
+> kitty window, which `plane open --kitty` still opens (and `plane open` does until the app
+> is built). The hooks, status line, handoffs, recovery and phone app work the same with both.
 
 ## Requirements
 
 - **Linux**
 - **Python 3** (standard library only, nothing to `pip install`; developed on 3.14)
-- **[kitty](https://sw.kovidgoyal.net/kitty/)** terminal
+- For the native app: **Rust**, **GTK 4**, **VTE**, **GtkSourceView 5** and **WebKitGTK 6**
+  (see [docs/native-app.md](docs/native-app.md#requirements)).
+- For the kitty window: **[kitty](https://sw.kovidgoyal.net/kitty/)** terminal
 - **[Claude Code](https://claude.com/claude-code)** with background sessions
   (`claude --bg`, `claude agents`, `claude attach`)
 - Optional: **Hyprland**, to jump to sessions running in other windows and to move focus
@@ -70,7 +74,11 @@ one [kitty](https://sw.kovidgoyal.net/kitty/) window:
 git clone https://github.com/Teepi1/plane.git
 cd plane
 ./install.sh --claude --autostart
+cargo build --release     # the native app; skip it to use the kitty window
 ```
+
+After a `git pull`, run `cargo build --release` again and restart Plane: `plane open` runs
+what's built in the checkout.
 
 | Option        | What it adds |
 |---------------|--------------|
@@ -312,12 +320,13 @@ bind = SUPER, up,    exec, plane focus up
 bind = SUPER, down,  exec, plane focus down
 ```
 
-To have it open maximized, add a window rule for the class `plane`. Both Hyprland's Lua
+To have it open maximized, add a window rule for the class `plane` (the native app; the
+kitty window's class is `plane-kitty`). Both Hyprland's Lua
 dispatchers (0.56+) and the classic ones are supported.
 
 ## How it works
 
-`plane` is a single Python script. `plane open` starts kitty with class `plane`, a
+`plane` is a single Python script. `plane open --kitty` starts kitty with class `plane-kitty`, a
 splits layout and remote control on a private socket. The left window runs the
 `plane sidebar` curses UI, and the right window is `claude attach <id>` for the open
 session, swapped out with `kitty @ launch` whenever you pick another one.

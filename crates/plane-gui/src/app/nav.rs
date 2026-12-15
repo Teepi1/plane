@@ -1,6 +1,6 @@
 //! The sidebar's nav, as in Claude's: + New session, then what the list shows (Sessions,
-//! Handoffs, Plugins) and Files. The three views are one list, so handoffs keep every key,
-//! menu and folder action they had as a section of the sessions list.
+//! Handoffs, Source control, Plugins) and Files. The four views are one list, so handoffs
+//! keep every key, menu and folder action they had as a section of the sessions list.
 
 use std::rc::Rc;
 
@@ -20,6 +20,8 @@ pub(super) enum View {
     Handoffs,
     /// Your installed Claude Code plugins.
     Plugins,
+    /// Each project's branch against GitHub, with pull, push and sync.
+    Source,
 }
 
 /// One row of the nav: a toggle with an icon, its name and a count.
@@ -32,6 +34,7 @@ pub(super) struct Nav {
     pub new_btn: gtk::Button,
     pub sessions: NavRow,
     pub handoffs: NavRow,
+    pub source: NavRow,
     pub plugins: NavRow,
     pub files: NavRow,
 }
@@ -61,7 +64,7 @@ fn nav_row(icon: &str, name: &str, tip: &str) -> NavRow {
     NavRow { button, count }
 }
 
-/// The nav box and its rows. The four views are one radio group.
+/// The nav box and its rows. The five (four views and Files) are one radio group.
 pub(super) fn build() -> (gtk::Box, Nav) {
     let nav = gtk::Box::new(gtk::Orientation::Vertical, 1);
     nav.add_css_class("nav");
@@ -73,17 +76,18 @@ pub(super) fn build() -> (gtk::Box, Nav) {
     clickable(&new_btn);
     let sessions = nav_row("sessions", "Sessions", "Running sessions by project, paused ones below (Esc)");
     let handoffs = nav_row("ready", "Handoffs", "Queued prompts waiting to start as new sessions");
+    let source = nav_row("branch", "Source control", "Each project's branch against GitHub: pull, push and sync");
     let plugins = nav_row("plugins", "Plugins", "Your installed Claude Code plugins");
     let files = nav_row("folder", "Files", "The files of the session you picked (f)");
-    for r in [&handoffs, &plugins, &files] {
+    for r in [&handoffs, &source, &plugins, &files] {
         r.button.set_group(Some(&sessions.button));
     }
     sessions.button.set_active(true);
     nav.append(&new_btn);
-    for r in [&sessions, &handoffs, &plugins, &files] {
+    for r in [&sessions, &handoffs, &source, &plugins, &files] {
         nav.append(&r.button);
     }
-    (nav, Nav { new_btn, sessions, handoffs, plugins, files })
+    (nav, Nav { new_btn, sessions, handoffs, source, plugins, files })
 }
 
 impl App {
@@ -92,6 +96,7 @@ impl App {
             View::Sessions => &self.nav.sessions.button,
             View::Handoffs => &self.nav.handoffs.button,
             View::Plugins => &self.nav.plugins.button,
+            View::Source => &self.nav.source.button,
         }
     }
 
@@ -119,7 +124,7 @@ impl App {
         self.focus_list();
     }
 
-    /// The counts beside Sessions, Handoffs and Plugins.
+    /// The counts beside Sessions, Handoffs, Source control and Plugins.
     pub(super) fn show_nav_counts(&self) {
         let snap = self.snap.borrow();
         let running = snap.sessions.iter().filter(|s| truthy(pget(s, "bg")) && !truthy(pget(s, "stopped"))).count()
@@ -142,5 +147,15 @@ impl App {
             _ => 0,
         };
         set(&self.nav.plugins.count, enabled);
+        // Source control counts the projects out of step with GitHub, warm when one has
+        // something to pull
+        let (out, behind) = self.scm_counts();
+        set(&self.nav.source.count, out);
+        if behind > 0 {
+            self.nav.source.count.add_css_class("warn");
+        } else {
+            self.nav.source.count.remove_css_class("warn");
+        }
+        self.nav.source.count.set_tooltip_text((out > 0).then(|| format!("{out} out of step with GitHub ({behind} to pull)")).as_deref());
     }
 }

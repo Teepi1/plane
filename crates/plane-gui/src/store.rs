@@ -1,8 +1,9 @@
 //! Polls sessions, handoffs and usage on a background thread, like the Python `Store`.
 //!
-//! Read-only while the kitty version runs: the refresh's own ledger writes (recording old
-//! sessions, marking removed ones ended) are recorded and dropped, never made, and nothing
-//! is notified. `claude agents` costs about half a second of CPU, so it isn't run on a
+//! Each refresh keeps the ledger as the kitty sidebar's did (it records sessions that started
+//! before the hooks, and marks removed ones ended), and once an hour deletes discarded
+//! handoffs past their 14 days. Notifications are the app's (`notify.rs`), from what each
+//! refresh changed. `claude agents` costs about half a second of CPU, so it isn't run on a
 //! timer: the thread watches the files sessions write when their state changes and refreshes
 //! when one does, at most once a second, with a full refresh every 10 s as a backstop (every
 //! 2 min while the window is unfocused or hidden, when session changes also wait 10 s;
@@ -16,7 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use plane_core::actions::claude_bin;
+use plane_core::actions::{claude_bin, purge_discarded};
 use plane_core::snapshot::refresh;
 use plane_core::{glob_json, Env, Fs, Mode};
 use serde_json::Value;
@@ -48,6 +49,8 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 const MIN_GAP: Duration = Duration::from_secs(1);
 const BACKSTOP: Duration = Duration::from_secs(10);
 const BACKSTOP_AWAY: Duration = Duration::from_secs(120);
+/// How often discarded handoffs past their keep are deleted.
+const PURGE_EVERY: Duration = Duration::from_secs(3600);
 
 #[derive(Clone)]
 pub struct Store {
@@ -154,7 +157,7 @@ fn ask_agents(env: &Env) -> (String, String) {
 }
 
 fn one(env: &Env, stdout: &str, error: String) -> Snap {
-    let mut fs = Fs::new(Mode::Record); // never written while the kitty version runs
+    let mut fs = Fs::new(Mode::Real);
     match refresh(env, &mut fs, crate::text::now(), stdout) {
         Ok(r) => Snap { sessions: r.sessions, handoffs: r.handoffs, lost: r.lost, usage: r.usage, error, loaded: true },
         Err(e) => Snap { error: format!("refresh: {e}"), loaded: false, ..Snap::default() },
@@ -165,8 +168,13 @@ fn run(env: Env, shared: Arc<Shared>) {
     let mut last = (String::new(), String::new()); // the last `claude agents` output and error
     let mut wake = Wake::Full;
     let mut full_at = Instant::now();
+    let mut purged: Option<Instant> = None;
     loop {
         let started = Instant::now();
+        if purged.is_none_or(|t| t.elapsed() >= PURGE_EVERY) {
+            let _ = catch_unwind(AssertUnwindSafe(|| purge_discarded(&env, &mut Fs::new(Mode::Real))));
+            purged = Some(started);
+        }
         // One bad pass (a panic in a refresh) must not end the thread: the app would keep
         // showing the last list and look healthy.
         let pass = catch_unwind(AssertUnwindSafe(|| {
