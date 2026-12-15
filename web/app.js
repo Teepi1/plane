@@ -297,6 +297,50 @@ document.addEventListener("input", () => { if (app.classList.contains("kb")) req
 window.visualViewport && visualViewport.addEventListener("resize", fitViewport);
 window.visualViewport && visualViewport.addEventListener("scroll", fitViewport);
 
+// ---------------------------------------------------------------- redraws vs. your finger
+
+// Live updates come every few seconds while any session works. Replacing what's under your
+// finger then loses the tap (iOS drops a tap whose element went away between touching and
+// lifting), and replacing an open picker closes it, so its choice goes nowhere. So a redraw
+// waits until the finger has been up a moment, and a part that hasn't changed, or that
+// you're using, is left alone.
+let heldUntil = 0;
+const held = new Map();
+const touching = () => Date.now() < heldUntil;
+function flushHeld() {
+  if (touching()) return;
+  const fns = [...held.values()];
+  held.clear();
+  fns.forEach(fn => fn());
+}
+document.addEventListener("pointerdown", () => {
+  heldUntil = Date.now() + 8000;  // a finger that never reports lifting doesn't hold redraws for good
+  setTimeout(flushHeld, 8010);
+}, true);
+function released() {
+  heldUntil = Date.now() + 350;  // the tap itself lands just after the lift
+  setTimeout(flushHeld, 360);
+}
+document.addEventListener("pointerup", released, true);
+document.addEventListener("pointercancel", released, true);
+// run fn now, or once the finger is off the screen (the latest of each kind wins)
+function redraw(kind, fn) { if (touching()) held.set(kind, fn); else fn(); }
+// put html in el, unless it's there already or you're using something in it (an open picker,
+// a box you're typing in; a button that kept focus after a click doesn't count)
+function patch(el, html) {
+  if (!el || el._html === html) return;
+  if (touching()) { held.set(el, () => patch(el, html)); return; }
+  const f = document.activeElement;
+  if (f && el.contains(f) && /^(SELECT|TEXTAREA|INPUT)$/.test(f.tagName)) return;
+  el.innerHTML = html;
+  el._html = html;
+}
+// some text in el is selected (to copy it): redrawing el would drop the selection
+function selectingIn(el) {
+  const sel = window.getSelection();
+  return !!sel && !sel.isCollapsed && sel.rangeCount > 0 && el.contains(sel.getRangeAt(0).commonAncestorContainer);
+}
+
 // ---------------------------------------------------------------- the session list, live
 
 const S = { snap: store("plane:snap"), online: null, gotAt: 0, view: null };
@@ -315,7 +359,7 @@ stream("/api/events", {
   state(snap) {
     S.snap = snap; S.gotAt = Date.now(); setOnline(true);
     store("plane:snap", { ...snap, cachedAt: Date.now() });
-    S.view && S.view.update && S.view.update();
+    redraw("view", () => S.view && S.view.update && S.view.update());
   },
   tick() { S.gotAt = Date.now(); setOnline(true); },
   error() { clearTimeout(offTimer); offTimer = setTimeout(() => setOnline(false), 4000); },
@@ -328,7 +372,7 @@ function setOnline(on) {
   S.online = on;
   if (on && was === false && S.everOnline) toast("Connected");
   if (on) S.everOnline = true;
-  S.view && S.view.update && S.view.update();
+  redraw("view", () => S.view && S.view.update && S.view.update());
 }
 setTimeout(() => { if (!S.online) { S.online = null; setOnline(false); } }, 5000);
 
@@ -497,6 +541,7 @@ function homeView() {
     $("#shBtn").disabled = off;
     $("#dock").classList.toggle("two", !!tm.allowed);
     if (!snap) {
+      list._html = "";
       list.innerHTML = off ? offlineHtml() : `<div class="center"><span class="big spin" aria-hidden="true">◌</span><span>Loading your sessions…</span></div>`;
       return;
     }
@@ -511,8 +556,7 @@ function homeView() {
     const standby = (snap.lost || []).filter(r => r.cause === "standby");
     const sec = (title, items, kind) => items.length ? `<div class="sec">${title}</div>${items.map(o => rowHtml(kind, o)).join("")}` : "";
     const nothing = !ss.length && !(snap.handoffs || []).length && !(snap.lost || []).length;
-    const scroll = list.scrollTop;
-    list.innerHTML = (off ? offlineHtml() : tipHtml())
+    const html = (off ? offlineHtml() : tipHtml())
       + (nothing ? `<div class="empty"><b>No sessions running</b><span>Start one here and it runs on your laptop. It shows up in Plane on the laptop too.</span></div>` : "")
       + `<div class="${off ? "dim" : ""}">`
       + sec("Cut off by crash or reboot", cutoff, "lost") + sec("Waiting on you", waiting, "session") + sec("Working", working, "session")
@@ -521,7 +565,12 @@ function homeView() {
       + sec("In laptop windows", windows, "session")
       + (off ? "" : notifHtml())
       + `<div class="updated" id="updated"></div></div>`;
-    list.scrollTop = scroll;
+    if (html !== list._html) {  // the same list again: leave it be, and the row you're touching
+      const scroll = list.scrollTop;
+      list.innerHTML = html;
+      list._html = html;
+      list.scrollTop = scroll;
+    }
     stamp();
   }
   function stamp() {
@@ -660,7 +709,10 @@ function chatView(id, wake) {
     $("#smeta").innerHTML = `<span class="${st.cls}">${st.ico} ${esc(cap(s.state))}</span> · ${esc(s.folder)}${s.branch ? " · " + esc(s.branch) : ""}`;
   }
 
+  let chatLater = false;  // a redraw that waited for a selection to go
   function renderChat() {
+    if (selectingIn(chat)) { chatLater = true; return; }
+    chatLater = false;
     const nearBottom = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 120;
     const seen = new Set(items.filter(i => i.k === "you").map(i => i.text.trim()));
     pending = pending.filter(p => !seen.has(p.text.trim()) && Date.now() - p.at < 60000);
@@ -675,34 +727,41 @@ function chatView(id, wake) {
     return "";
   }
 
+  let holds = "";  // what the bottom area holds: "card", "readonly" or "composer"
   function renderBottom() {
     const s = sessionById(id);
     if (prompt) {
       const isPlan = prompt.context.some(c => /plan/i.test(c.s)) || prompt.options.some(o => /plan/i.test(o.label));
       if (typed && typed.sig !== prompt.sig) typed = null;  // a different question now
       bottom.innerHTML = promptCard(prompt, { plan: isPlan ? lastPlan() : "", planOpen, canType: true, typing: typed });
+      holds = "card";
       return;
     }
     if (s && !s.bg) {
-      bottom.innerHTML = `<div class="readonly">This session is in a window on your laptop. You can read it here; reply in that window.</div>`;
+      if (holds !== "readonly") bottom.innerHTML = `<div class="readonly">This session is in a window on your laptop. You can read it here; reply in that window.</div>`;
+      holds = "readonly";
       return;
     }
-    const focused = document.activeElement && document.activeElement.id === "draft";
-    if (focused && $("#draft")) { // don't rebuild the box you're typing in
-      const sb = $("#subbar");
-      if (sb) sb.innerHTML = subbar(s);
-      renderPills();
-      return;
+    // The message box is built once, then kept: an update touches only what changed in it
+    // (Stop, the pickers, an error). Rebuilt on every update, it lost taps on the box and
+    // closed a picker you had open.
+    if (holds !== "composer" || !$("#draft")) {
+      bottom.innerHTML = `<div class="composer" id="composer"><span class="inline-err" id="cErr" hidden></span>
+        <div class="atts" id="atts"></div>
+        <div class="inrow three"><button class="add" id="addBtn" aria-label="Add a photo or file">Add</button>
+        <textarea class="field" id="draft" rows="1" placeholder="Message" aria-label="Message">${esc(draft)}</textarea>
+        <button class="send" id="sendBtn">Send</button></div>
+        <input type="file" id="fileIn" multiple hidden>
+        <div class="pills" id="pills"></div>
+        <div class="subbar" id="subbar"></div></div>`;
+      holds = "composer";
+      grow(); renderAtts();
     }
-    bottom.innerHTML = `<div class="composer" id="composer">${info ? `<span class="inline-err">${esc(info)}</span>` : ""}
-      <div class="atts" id="atts">${attsHtml()}</div>
-      <div class="inrow three"><button class="add" id="addBtn" aria-label="Add a photo or file">Add</button>
-      <textarea class="field" id="draft" rows="1" placeholder="Message" aria-label="Message">${esc(draft)}</textarea>
-      <button class="send" id="sendBtn">Send</button></div>
-      <input type="file" id="fileIn" multiple hidden>
-      <div class="pills" id="pills">${pillsHtml(s)}</div>
-      <div class="subbar" id="subbar">${subbar(s)}</div></div>`;
-    grow(); renderAtts();
+    patch($("#subbar"), subbar(s));
+    patch($("#pills"), pillsHtml(s));
+    const er = $("#cErr");
+    er.hidden = !info;
+    er.textContent = info;
   }
 
   // mode, model and effort: native pickers under the message box, as the laptop's menus
@@ -721,11 +780,7 @@ function chatView(id, wake) {
       + pick("effort", effName ? `${effName} effort` : "Effort", PILL_EFFORTS, eff ? effort : "", working,
         working ? "Effort: change it once Claude is done" : "Effort: faster to smarter");
   }
-  function renderPills() {
-    const box = $("#pills");
-    if (!box || (document.activeElement && box.contains(document.activeElement))) return;
-    box.innerHTML = pillsHtml(sessionById(id));
-  }
+  function renderPills() { patch($("#pills"), pillsHtml(sessionById(id))); }
   async function setPill(name, value) {
     if (!value) return;
     try {
@@ -739,6 +794,10 @@ function chatView(id, wake) {
       info = "";
     } catch (e) { info = e.message; }
     document.activeElement && document.activeElement.blur();
+    // redraw the pickers even if their labels didn't change yet (a mode shows once the laptop's
+    // screen does): a picker left on your choice wouldn't take the same choice again
+    const box = $("#pills");
+    if (box) box._html = null;
     renderBottom();
   }
 
@@ -824,7 +883,7 @@ function chatView(id, wake) {
       // v.start is the server's index of v.items[0]; base is the server index of items[0]
       if (!items.length || v.start < base || v.start > base + items.length) { items = v.items.slice(); base = v.start; open.clear(); }
       else items = items.slice(0, v.start - base).concat(v.items);
-      renderChat();
+      redraw("chat", renderChat);
     },
     status(v) {
       let changed = false;
@@ -895,6 +954,8 @@ function chatView(id, wake) {
   app.addEventListener("focusout", onFocus);
   app.addEventListener("pointerdown", onPress);
   app.addEventListener("change", onPick);
+  const onSelect = () => { if (chatLater && !selectingIn(chat)) redraw("chat", renderChat); };
+  document.addEventListener("selectionchange", onSelect);
   const onTypedKey = e => { if (e.target.id === "typedIn" && e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendTyped(); } };
   app.addEventListener("keydown", onTypedKey);
   chat.addEventListener("click", () => { const d = $("#draft"); if (d && document.activeElement === d) d.blur(); });
@@ -923,7 +984,8 @@ function chatView(id, wake) {
     if (a.dataset.act === "togglePlan") { planOpen = !planOpen; renderBottom(); }
     if (a.dataset.act === "stop") {
       a.disabled = true; a.textContent = "Stopping…";
-      try { await api(`/api/session/${id}/key`, { key: "esc" }); } catch (err) { toast(err.message); }
+      const back = () => { if (a.isConnected) { a.disabled = false; a.textContent = "Stop"; } };
+      try { await api(`/api/session/${id}/key`, { key: "esc" }); setTimeout(back, 6000); } catch (err) { toast(err.message); back(); }
     }
   };
   $("#actBtn").onclick = () => actionsSheet(id);
@@ -936,6 +998,7 @@ function chatView(id, wake) {
       app.removeEventListener("input", onInput); app.removeEventListener("focusin", onFocus);
       app.removeEventListener("focusout", onFocus); app.removeEventListener("pointerdown", onPress);
       app.removeEventListener("change", onPick);
+      document.removeEventListener("selectionchange", onSelect);
       app.removeEventListener("keydown", onTypedKey); clearTimeout(lostMenu);
     },
   };
@@ -1415,6 +1478,7 @@ function lostView(sid) {
 
 function route() {
   if (S.view && S.view.cleanup) S.view.cleanup();
+  held.clear();
   document.querySelectorAll(".shade").forEach(el => el.remove());
   const h = location.hash.replace(/^#\/?/, "");
   const [kind, id, extra] = h.split("/");

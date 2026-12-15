@@ -20,4 +20,5 @@ Notes for Claude Code. Only things the code doesn't show. See README.md for what
 - To check the sidebar without touching the user's window, render it with pyte against real data and set `KITTY_LISTEN_ON` to a socket that doesn't exist.
 - Menu parsing reads real Claude Code screens. When it breaks after a Claude Code update, capture a real screen with pyte first (phone width is about 44 columns), add it to `tests/screens/`, then fix.
 - The phone poller thread must survive any one bad pass. A thread that dies leaves the server answering with stale data and looking healthy (see `tests/test_poller.py`).
+- The phone page gets live updates every few seconds while any session works. Never replace what someone may be touching (iOS drops the tap, an open picker closes): go through `redraw()` and `patch()` in `web/app.js`, and test with data that keeps changing.
 - This repo is public. Don't commit personal hostnames, device names, emails or tailnet details. Tests use fakes like `my-iphone.tail.ts.net`.
