@@ -455,19 +455,25 @@ fn diff_of(path: &Path, root: &Path) -> Result<String, String> {
 struct EnvData {
     git: Option<GitFacts>,
     model: String,
+    /// The effort level its status line got last (`plane statusline`), or empty.
+    effort: String,
     version: String,
     mode: String,
 }
 
-fn read_env(dir: PathBuf, transcript: Option<PathBuf>) -> EnvData {
+fn read_env(dir: PathBuf, transcript: Option<PathBuf>, cache: PathBuf, sid: String) -> EnvData {
     let fact = |key: &str| transcript.as_deref().and_then(|t| files::last_string(t, key, |v| !v.is_empty() && !v.starts_with('<'))).unwrap_or_default();
-    EnvData { git: repo::git_facts(&dir), model: fact("model"), version: fact("version"), mode: fact("permissionMode") }
+    // the status line follows /model and /effort at once; the transcript only after a reply
+    let (effort, model) = plane_core::chat::status_line(&cache, &sid);
+    let model = if model.is_empty() { plane_core::chat::model_name(&fact("model")).unwrap_or_else(|| fact("model")) } else { model };
+    EnvData { git: repo::git_facts(&dir), model, effort, version: fact("version"), mode: fact("permissionMode") }
 }
 
 /// What the overview shows, read off the main thread.
 struct OverviewData {
     git: Option<GitFacts>,
-    /// The model and mode its transcript names last (the open chat's own come first).
+    /// The model its status line got last (else its transcript names) and the mode its
+    /// transcript names last (the open chat's own come first).
     model: String,
     mode: String,
     /// Uncommitted files, when the folder is a repository.
@@ -483,7 +489,7 @@ const OUTPUTS_MAX: usize = 20;
 /// Outputs listed before "Show more".
 const OUTPUTS_FEW: usize = 5;
 
-fn read_overview(root: PathBuf, sid: Option<String>, claude: PathBuf, scans: Arc<Mutex<HashMap<PathBuf, files::TranscriptScan>>>, known: (f64, String)) -> OverviewData {
+fn read_overview(root: PathBuf, sid: Option<String>, claude: PathBuf, cache: PathBuf, scans: Arc<Mutex<HashMap<PathBuf, files::TranscriptScan>>>, known: (f64, String)) -> OverviewData {
     let mut written: HashMap<PathBuf, f64> = HashMap::new();
     let (mut plan_at, mut main, mut list) = (0.0f64, None, vec![]);
     if let Some(sid) = &sid {
@@ -515,8 +521,8 @@ fn read_overview(root: PathBuf, sid: Option<String>, claude: PathBuf, scans: Arc
         Some((plan_at, first))
     };
     let fact = |key: &str| main.as_deref().and_then(|t| files::last_string(t, key, |v| !v.is_empty() && !v.starts_with('<'))).unwrap_or_default();
-    let model = fact("model");
-    let model = plane_core::chat::model_name(&model).unwrap_or(model);
+    let (_, model) = plane_core::chat::status_line(&cache, sid.as_deref().unwrap_or(""));
+    let model = if model.is_empty() { plane_core::chat::model_name(&fact("model")).unwrap_or_else(|| fact("model")) } else { model };
     OverviewData {
         git: repo::git_facts(&root),
         model,
@@ -918,10 +924,10 @@ impl App {
                     return;
                 };
                 let sid = s.session.as_ref().map(|o| sval(o, "sessionId").to_owned()).filter(|x| !x.is_empty());
-                let (root, claude, scans, known) = (s.root.clone(), self.env.claude.clone(), self.scans.clone(), self.panel.ov_plan.borrow().clone());
+                let (root, claude, cache, scans, known) = (s.root.clone(), self.env.claude.clone(), self.env.cache.clone(), self.scans.clone(), self.panel.ov_plan.borrow().clone());
                 self.panel.reading.set(true);
                 self.off_thread(
-                    move || read_overview(root, sid, claude, scans, known),
+                    move || read_overview(root, sid, claude, cache, scans, known),
                     move |app, data| {
                         app.panel.reading.set(false);
                         if let Some(pl) = &data.plan {
@@ -954,14 +960,15 @@ impl App {
                     self.show_env(None, None);
                     return;
                 };
-                let transcript = s.session.as_ref().map(|o| sval(o, "sessionId").to_owned()).filter(|id| !id.is_empty()).and_then(|id| {
+                let sid = s.session.as_ref().map(|o| sval(o, "sessionId").to_owned()).unwrap_or_default();
+                let transcript = Some(sid.clone()).filter(|id| !id.is_empty()).and_then(|id| {
                     let main = format!("{id}.jsonl");
                     files::transcripts(&self.env.claude, &id).into_iter().find(|p| p.file_name().is_some_and(|n| n.to_string_lossy() == main))
                 });
-                let dir = s.root.clone();
+                let (dir, cache) = (s.root.clone(), self.env.cache.clone());
                 self.panel.reading.set(true);
                 self.off_thread(
-                    move || read_env(dir, transcript),
+                    move || read_env(dir, transcript, cache, sid),
                     move |app, data| {
                         app.panel.reading.set(false);
                         app.show_env(Some(&s), Some(data));
@@ -1431,8 +1438,11 @@ impl App {
                         (j == job).then_some((mode, model))
                     });
                     let (mode, model) = live.unwrap_or_default();
-                    let model = if model.is_empty() { plane_core::chat::model_name(&d.model).unwrap_or_else(|| d.model.clone()) } else { model };
+                    let model = if model.is_empty() { d.model.clone() } else { model };
                     rows.push(("model", model));
+                    if !d.effort.is_empty() {
+                        rows.push(("effort", plane_core::prompt::effort_name(&d.effort)));
+                    }
                     if mode.is_empty() {
                         rows.push(("mode", start_mode(&d.mode)));
                     } else {

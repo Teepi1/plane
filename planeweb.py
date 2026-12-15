@@ -345,6 +345,23 @@ def model_name(model_id):
     return family[:1].upper() + family[1:] + (f" {version}" if version else "")
 
 
+def session_status(session_id):
+    """The effort level and model a session's status line last got (`plane statusline` keeps
+    them): {"effort": "high", "model": "Opus 5.5"}, or {} before it has run."""
+    if not re.fullmatch(r"[0-9A-Za-z-]{8,64}", str(session_id or "")):
+        return {}
+    rec = P.read_json(P.STATUS / f"{session_id}.json", None)
+    if not isinstance(rec, dict):
+        return {}
+    out = {}
+    if isinstance(rec.get("effort"), str) and rec["effort"]:
+        out["effort"] = rec["effort"]
+    model = model_name(rec.get("modelId")) or (rec.get("model") if isinstance(rec.get("model"), str) else "")
+    if model:
+        out["model"] = model
+    return out
+
+
 def switched_model(rec):
     """The model a transcript line moves the session to: a reply's, or /model's answer."""
     msg = rec.get("message") or {}
@@ -1932,6 +1949,8 @@ class Handler(BaseHTTPRequestHandler):
             if a and term:
                 a.resize(q.get("cols", 60), q.get("rows", 30))
             self.sse("screen", a.screen_state() if a else {"prompt": None, "attached": False})
+            status = session_status(session_id)
+            self.sse("status", status)
             last_poll = last_ping = 0.0
             while True:
                 try:
@@ -1949,6 +1968,10 @@ class Handler(BaseHTTPRequestHandler):
                     start = t.refresh()
                     if start is not None:
                         self.sse("chat", t.view(start))
+                    now_status = session_status(session_id)
+                    if now_status != status:
+                        status = now_status
+                        self.sse("status", status)
                     if not a:
                         a = hub.attach(job, create=False)  # a send from this phone may have attached
                         if a:

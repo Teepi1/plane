@@ -363,6 +363,22 @@ pub fn model_name(id: &str) -> Option<String> {
     Some(name)
 }
 
+/// What a session's status line last got, as `plane statusline` keeps it in
+/// `<cache>/status/<session id>.json`: (effort level, model name), each empty when not known.
+/// Claude shows the effort over its input box only for a few seconds after it changes; its
+/// status line gets it every time.
+pub fn status_line(cache: &Path, sid: &str) -> (String, String) {
+    let ok = !sid.is_empty() && sid.len() <= 64 && sid.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    let rec = ok
+        .then(|| std::fs::read_to_string(cache.join("status").join(format!("{sid}.json"))).ok())
+        .flatten()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .unwrap_or(Value::Null);
+    let text = |k: &str| rec.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
+    let model = rec.get("modelId").and_then(Value::as_str).and_then(model_name).unwrap_or_else(|| text("model"));
+    (text("effort"), model)
+}
+
 /// The model a transcript line moves the session to: a reply's, or `/model`'s answer
 /// ("Set model to `Sonnet 5.5` for this session only").
 fn switched_model(rec: &Value) -> Option<String> {
@@ -655,6 +671,21 @@ mod tests {
         c.refresh();
         assert_eq!(c.model(), "Opus 5.5", "an agent's model isn't the session's");
         assert!(c.items().iter().all(|i| !i.text.contains("local-command")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reads_the_status_line() {
+        let (dir, _, _) = setup("status");
+        assert_eq!(status_line(&dir, "s1"), (String::new(), String::new()), "before the status line has run");
+        std::fs::create_dir_all(dir.join("status")).unwrap();
+        std::fs::write(dir.join("status/s1.json"), r#"{"effort": "xhigh", "modelId": "claude-opus-5-5[1m]", "model": "Opus 5.5 (1M context)"}"#).unwrap();
+        assert_eq!(status_line(&dir, "s1"), ("xhigh".to_owned(), "Opus 5.5".to_owned()));
+        std::fs::write(dir.join("status/s2.json"), r#"{"effort": "", "modelId": "", "model": "Custom"}"#).unwrap();
+        assert_eq!(status_line(&dir, "s2"), (String::new(), "Custom".to_owned()));
+        std::fs::write(dir.join("status/s3.json"), "not json").unwrap();
+        assert_eq!(status_line(&dir, "s3"), (String::new(), String::new()));
+        assert_eq!(status_line(&dir, "../status/s1"), (String::new(), String::new()), "a session id is never a path");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
