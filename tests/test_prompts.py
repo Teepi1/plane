@@ -163,6 +163,26 @@ def test_model_picker():
     assert p["selected"] == 0
 
 
+def test_a_message_sent_while_claude_worked():
+    # Claude Code 2.1.347 writes it as a queued command it took in mid-turn (a real record, trimmed)
+    t = planeweb.Transcript("s1")
+    for rec in [
+        {"type": "user", "message": {"content": "Fix the build"}},
+        {"type": "assistant", "message": {"content": [{"type": "text", "text": "Working on it."}]}},
+        {"type": "queue-operation", "operation": "enqueue", "content": "Also run the tests"},
+        {"type": "attachment", "timestamp": "2026-12-15T04:08:38.121Z", "attachment": {
+            "type": "queued_command", "prompt": "Also run the tests", "commandMode": "prompt", "origin": {"kind": "human"}}},
+        {"type": "queue-operation", "operation": "remove", "content": "Also run the tests", "reason": "absorbed_mid_turn"},
+        {"type": "attachment", "attachment": {"type": "queued_command", "prompt": "ls", "commandMode": "bash"}},
+        {"type": "attachment", "attachment": {"type": "skill_listing", "content": "..."}},
+        {"type": "user", "message": {"content": "Also run the tests"}},  # the same words again: one message
+        {"type": "assistant", "message": {"content": [{"type": "text", "text": "Tests pass."}]}},
+    ]:
+        t._add(rec)
+    got = [(i["k"], i["text"]) for i in t.items]
+    assert got == [("you", "Fix the build"), ("claude", "Working on it."), ("you", "Also run the tests"), ("claude", "Tests pass.")], got
+
+
 if __name__ == "__main__":
     fails = 0
     for name, fn in list(globals().items()):

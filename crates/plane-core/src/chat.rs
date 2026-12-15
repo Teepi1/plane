@@ -94,6 +94,9 @@ pub struct Chat {
     changed_from: Option<usize>,
     /// The model it's on: the last reply's, or the last `/model` switch since.
     model: String,
+    /// The last message you sent while Claude worked (written as a queued command): the same
+    /// words as a plain message right after are that message again, not a new one.
+    queued: Option<String>,
 }
 
 impl Chat {
@@ -112,6 +115,7 @@ impl Chat {
             by_tool: HashMap::new(),
             changed_from: None,
             model: String::new(),
+            queued: None,
         }
     }
 
@@ -213,6 +217,30 @@ impl Chat {
         n
     }
 
+    /// A message you sent while Claude was working: Claude Code writes it as a queued command
+    /// it took in mid-turn, not as a message of yours.
+    fn add_queued(&mut self, rec: &Value) {
+        let Some(a) = rec.get("attachment") else { return };
+        if a.get("type").and_then(Value::as_str) != Some("queued_command") {
+            return;
+        }
+        if !matches!(a.get("commandMode").and_then(Value::as_str), None | Some("prompt")) {
+            return; // a ! command or the like: not words to Claude
+        }
+        let text = match a.get("prompt") {
+            Some(Value::String(t)) => t.clone(),
+            Some(Value::Array(parts)) => parts.iter().filter_map(|p| p.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n"),
+            _ => return,
+        };
+        let text = text.trim();
+        if text.is_empty() || skip_user(text) {
+            return;
+        }
+        let ts = a.get("timestamp").or_else(|| rec.get("timestamp")).and_then(Value::as_str).unwrap_or("");
+        self.push(Item::new(Kind::You, cut(text, YOU_MAX), ts));
+        self.queued = Some(text.to_owned());
+    }
+
     fn item_mut(&mut self, n: usize) -> Option<&mut Item> {
         n.checked_sub(self.dropped).and_then(|i| self.items.get_mut(i))
     }
@@ -220,6 +248,10 @@ impl Chat {
     fn add(&mut self, rec: &Value) {
         let kind = rec.get("type").and_then(Value::as_str).unwrap_or("");
         let flag = |k: &str| rec.get(k).and_then(Value::as_bool).unwrap_or(false);
+        if kind == "attachment" && !flag("isSidechain") {
+            self.add_queued(rec);
+            return;
+        }
         if !matches!(kind, "user" | "assistant") || flag("isSidechain") {
             return;
         }
@@ -261,6 +293,9 @@ impl Chat {
                         if text.starts_with("[Request interrupted") {
                             self.push(Item::new(Kind::Note, "Interrupted".into(), ""));
                             continue;
+                        }
+                        if self.queued.take().is_some_and(|q| q == text) {
+                            continue; // the message sent while Claude worked, already shown
                         }
                         self.push(Item::new(Kind::You, cut(text, YOU_MAX), &ts));
                     }
@@ -548,6 +583,31 @@ mod tests {
         let kinds: Vec<Kind> = chat.items().iter().map(|i| i.kind).collect();
         assert_eq!(kinds, vec![Kind::Plan, Kind::Note]);
         assert!(chat.items()[0].text.starts_with("# Plan"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_message_sent_while_claude_worked() {
+        // Claude Code 2.1.347 writes it as a queued command it took in mid-turn (a real record,
+        // trimmed), with queue-operation lines around it
+        let (dir, _, mut f) = setup("queued");
+        line(&mut f, json!({"type": "user", "message": {"content": "Fix the build"}}));
+        line(&mut f, json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "Working on it."}]}}));
+        line(&mut f, json!({"type": "queue-operation", "operation": "enqueue", "content": "Also run the tests"}));
+        line(&mut f, json!({"type": "attachment", "timestamp": "2026-12-15T04:08:38.121Z", "attachment": {
+            "type": "queued_command", "prompt": "Also run the tests", "commandMode": "prompt", "origin": {"kind": "human"},
+            "timestamp": "2026-12-15T04:08:38.121Z", "humanTurn": true}}));
+        line(&mut f, json!({"type": "queue-operation", "operation": "remove", "content": "Also run the tests", "reason": "absorbed_mid_turn"}));
+        line(&mut f, json!({"type": "attachment", "attachment": {"type": "queued_command", "prompt": "ls", "commandMode": "bash"}}));
+        line(&mut f, json!({"type": "attachment", "attachment": {"type": "skill_listing", "content": "…"}}));
+        // in case the same words also come as a plain message: one message, not two
+        line(&mut f, json!({"type": "user", "message": {"content": "Also run the tests"}}));
+        line(&mut f, json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "Tests pass."}]}}));
+        f.flush().unwrap();
+        let mut chat = Chat::new(&dir, "s1", "", Path::new("/home/you"));
+        chat.refresh();
+        let got: Vec<(Kind, &str)> = chat.items().iter().map(|i| (i.kind, i.text.as_str())).collect();
+        assert_eq!(got, vec![(Kind::You, "Fix the build"), (Kind::Claude, "Working on it."), (Kind::You, "Also run the tests"), (Kind::Claude, "Tests pass.")]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
