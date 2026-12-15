@@ -163,8 +163,8 @@ Below the conversation:
 - **The reply box,** as Claude's: **+** on its left (*Add a file…* puts `@path` in your
   message; *Show the terminal*), the round send button on its right. Enter sends,
   Shift+Enter starts a new line. Your message shows as *sending…* until it reaches the
-  transcript. Typing while you read goes to the box, and Ctrl+V in the sidebar pastes
-  there.
+  transcript. A click anywhere in the box puts you in it. Typing while you read goes to the
+  box, and Ctrl+V in the sidebar pastes there.
 - **While Claude works,** what it's doing shows above the box, and the send button turns
   into **Stop** (Esc in the session) while the box is empty.
 - **When Claude asks something,** a card takes the box's place: the question, any command

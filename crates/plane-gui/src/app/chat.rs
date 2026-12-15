@@ -408,6 +408,9 @@ impl ChatView {
         for w in [&stop, &send] {
             clickable(w);
         }
+        clickable(&add_btn);
+        // the whole box is for typing (a click anywhere in it lands in the text, see `connect`)
+        composer_box.set_cursor_from_name(Some("text"));
 
         // the line under it, as Claude's: where the session works on the left, how on the right
         let mode_btn = foot_menu("Permission mode: what Claude may do without asking (Shift+Tab steps through them)", Some("mode-manual"), 12);
@@ -654,6 +657,32 @@ impl ChatView {
             }
         });
         self.composer.add_controller(focus);
+        // A click anywhere in the box puts you in it, as in Claude: the line of text is only a
+        // strip through its middle, and a click above or below it did nothing. The text itself
+        // and the buttons take their own clicks.
+        let click = gtk::GestureClick::new();
+        let weak = Rc::downgrade(self);
+        click.connect_pressed(move |g, _, x, y| {
+            let Some(cv) = weak.upgrade() else { return };
+            let hit = cv.composer_box.pick(x, y, gtk::PickFlags::DEFAULT);
+            let taken = hit.is_some_and(|h| {
+                h == *cv.composer.upcast_ref::<gtk::Widget>()
+                    || h.is_ancestor(&cv.composer)
+                    || h.is::<gtk::Button>()
+                    || h.ancestor(gtk::Button::static_type()).is_some()
+                    || h.ancestor(gtk::MenuButton::static_type()).is_some()
+            });
+            if taken || !cv.composer.is_sensitive() {
+                return;
+            }
+            g.set_state(gtk::EventSequenceState::Claimed);
+            if !cv.composer.has_focus() {
+                cv.composer.grab_focus();
+                let b = cv.composer.buffer();
+                b.place_cursor(&b.end_iter());
+            }
+        });
+        self.composer_box.add_controller(click);
 
         // keys anywhere in the chat: zoom, a menu's numbers, typing goes to the reply box
         let keys = gtk::EventControllerKey::new();
