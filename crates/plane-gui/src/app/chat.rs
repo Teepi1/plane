@@ -24,6 +24,7 @@ use serde_json::{json, Value};
 use vte::prelude::*;
 
 use super::{app_config_path, clickable, label, sval, App, Tab};
+use crate::icons;
 use crate::text::now;
 
 /// How often the transcript is read while the chat shows (ms).
@@ -97,27 +98,96 @@ fn terminal_first() -> bool {
     plane_core::read_json(&app_config_path()).is_some_and(|v| v.get("session_view").and_then(Value::as_str) == Some("terminal"))
 }
 
-/// Whitespace runs as one space, for telling a sent message in the transcript.
-/// A button under the reply box that opens a menu (mode, model, effort).
-fn pill(tip: &str) -> gtk::MenuButton {
-    let b = gtk::MenuButton::new();
-    b.add_css_class("chat-pill");
+/// What goes in a button of the line under the reply box: an icon (or none) and a name that
+/// shortens before the line gets wider than the chat.
+fn foot_face(icon: Option<&str>, max_chars: i32) -> gtk::Box {
+    let inner = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    if let Some(i) = icon {
+        inner.append(&gtk::Image::from_icon_name(&icons::name(i)));
+    }
     let l = gtk::Label::new(None);
     l.set_ellipsize(pango::EllipsizeMode::End);
-    l.set_max_width_chars(16);
-    let inner = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    l.set_max_width_chars(max_chars);
     inner.append(&l);
-    inner.append(&gtk::Image::from_icon_name("pan-down-symbolic"));
-    b.set_child(Some(&inner));
+    inner
+}
+
+/// The name in a line button's face.
+fn foot_label(w: &impl IsA<gtk::Widget>) -> Option<gtk::Label> {
+    let mut c = w.as_ref().first_child();
+    while let Some(x) = c {
+        if let Ok(l) = x.clone().downcast::<gtk::Label>() {
+            return Some(l);
+        }
+        c = x.first_child().or_else(|| x.next_sibling());
+    }
+    None
+}
+
+/// The line under the box in a narrow chat: the branch, then the project, then the mode show as
+/// their icons alone (their names stay in the tooltips), as Claude shows its branch; their
+/// names can also shorten, so the line never asks for more than the chat has.
+fn fit_foot(mode: &gtk::MenuButton, repo: &gtk::Button, branch: &gtk::Button, line: i32) {
+    let show = |w: &gtk::Widget, on: bool| {
+        if let Some(l) = foot_label(w) {
+            if l.is_visible() != on {
+                l.set_visible(on);
+            }
+        }
+    };
+    show(branch.upcast_ref(), line >= 500);
+    show(repo.upcast_ref(), line >= 420);
+    show(mode.upcast_ref(), line >= 330);
+}
+
+/// A button of the line under the reply box that opens a menu (mode, model, effort), as the
+/// plain words under Claude's box: no frame, no arrow.
+fn foot_menu(tip: &str, icon: Option<&str>, max_chars: i32) -> gtk::MenuButton {
+    let b = gtk::MenuButton::new();
+    b.add_css_class("chat-foot");
+    b.set_child(Some(&foot_face(icon, max_chars)));
     b.set_tooltip_text(Some(tip));
     b.set_focus_on_click(false);
     let pop = gtk::Popover::new();
     pop.set_position(gtk::PositionType::Top);
     pop.set_has_arrow(false);
+    pop.add_css_class("chat-pop");
     b.set_popover(Some(&pop));
     b
 }
 
+/// A plain button of that line (the project, the branch).
+fn foot_button(tip: &str, icon: &str, max_chars: i32) -> gtk::Button {
+    let b = gtk::Button::new();
+    b.add_css_class("chat-foot");
+    b.set_child(Some(&foot_face(Some(icon), max_chars)));
+    b.set_tooltip_text(Some(tip));
+    b.set_focusable(false);
+    b
+}
+
+/// A round icon button in the reply box (+, send, stop).
+fn round(icon: &str, class: &str, tip: &str) -> gtk::Button {
+    let b = gtk::Button::from_icon_name(&icons::name(icon));
+    b.add_css_class(class);
+    b.set_tooltip_text(Some(tip));
+    b.set_focusable(false);
+    b.set_valign(gtk::Align::End);
+    b
+}
+
+/// The icon for a permission mode.
+pub(super) fn mode_icon(mode: &str) -> &'static str {
+    match mode {
+        "Accept edits" => "mode-edits",
+        "Plan" => "plan",
+        "Auto" => "mode-auto",
+        "Manual" | "" => "mode-manual",
+        _ => "mode-bypass",
+    }
+}
+
+/// Whitespace runs as one space, for telling a sent message in the transcript.
 fn squash(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -174,6 +244,12 @@ pub(super) struct ChatView {
     placeholder: gtk::Label,
     send: gtk::Button,
     stop: gtk::Button,
+    /// Whether Claude is working, as its screen last showed: the round button is then Stop
+    /// while the box is empty.
+    busy: Cell<bool>,
+    /// The line under the box: the session's project and branch.
+    repo_btn: gtk::Button,
+    branch_btn: gtk::Button,
     mode_btn: gtk::MenuButton,
     model_btn: gtk::MenuButton,
     effort_btn: gtk::MenuButton,
@@ -290,49 +366,60 @@ impl ChatView {
         placeholder.set_valign(gtk::Align::Start);
         let cscroll = gtk::ScrolledWindow::new();
         cscroll.set_hscrollbar_policy(gtk::PolicyType::Never);
+        // no scrollbar of its own (it would make the empty box two lines tall); a long
+        // message still scrolls with the wheel and the cursor
+        cscroll.set_vscrollbar_policy(gtk::PolicyType::External);
         cscroll.set_propagate_natural_height(true);
         cscroll.set_max_content_height(220);
         cscroll.set_child(Some(&composer));
         let cover = gtk::Overlay::new();
         cover.set_child(Some(&cscroll));
         cover.add_overlay(&placeholder);
-        let to_term = gtk::Button::with_label("Terminal");
-        to_term.add_css_class("chat-tool");
+        // the box, as Claude's: + on the left, the words, the round send (or stop) on the right
+        let add_btn = gtk::MenuButton::new();
+        add_btn.set_icon_name(&icons::name("new"));
+        add_btn.add_css_class("composer-add");
+        add_btn.set_tooltip_text(Some("Add a file, or show the terminal"));
+        add_btn.set_focus_on_click(false);
+        add_btn.set_valign(gtk::Align::End);
+        let add_pop = gtk::Popover::new();
+        add_pop.set_position(gtk::PositionType::Top);
+        add_pop.set_has_arrow(false);
+        add_pop.add_css_class("chat-pop");
+        add_btn.set_popover(Some(&add_pop));
+        let stop = round("stop", "chat-stop", "Stop what Claude is doing (Esc)");
+        stop.set_visible(false);
+        let send = round("send", "chat-send", "Send (Enter) · Shift+Enter for a new line");
+        cover.set_hexpand(true);
+        cover.set_valign(gtk::Align::Center);
+        let composer_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        composer_box.add_css_class("composer");
+        composer_box.append(&add_btn);
+        composer_box.append(&cover);
+        composer_box.append(&stop);
+        composer_box.append(&send);
+        for w in [&stop, &send] {
+            clickable(w);
+        }
+
+        // the line under it, as Claude's: where the session works on the left, how on the right
+        let mode_btn = foot_menu("Permission mode: what Claude may do without asking (Shift+Tab steps through them)", Some("mode-manual"), 12);
+        let repo_btn = foot_button("The session's project: show its files", "repo", 14);
+        let branch_btn = foot_button("The branch it's on: Source control", "branch", 18);
+        let model_btn = foot_menu("Model: which Claude answers", None, 12);
+        let effort_btn = foot_menu("Effort: how hard Claude thinks before it answers", None, 8);
+        effort_btn.add_css_class("chat-foot-dim");
+        let to_term = gtk::Button::from_icon_name(&icons::name("terminal"));
+        to_term.add_css_class("chat-foot");
         to_term.set_tooltip_text(Some("Show the session's terminal (Ctrl+`)"));
         to_term.set_focusable(false);
-        let stop = gtk::Button::with_label("Stop");
-        stop.add_css_class("chat-stop");
-        stop.set_tooltip_text(Some("Stop what Claude is doing (Esc in the terminal)"));
-        stop.set_visible(false);
-        stop.set_focusable(false);
-        let send = gtk::Button::with_label("Send");
-        send.add_css_class("chat-send");
-        send.set_tooltip_text(Some("Send (Enter) · Shift+Enter for a new line"));
-        send.set_focusable(false);
-        let mode_btn = pill("Permission mode: what Claude may do without asking (Shift+Tab steps through them)");
-        let model_btn = pill("Model: which Claude answers");
-        let effort_btn = pill("Effort: how hard Claude thinks before it answers");
+        clickable(&to_term);
         let gap = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         gap.set_hexpand(true);
-        // the menus get a line of their own, so a narrow window can still hold the buttons:
-        // their names shorten before the chat gets wider than its column
-        let pills = gtk::Box::new(gtk::Orientation::Horizontal, 2);
-        pills.add_css_class("chat-pills");
-        pills.append(&mode_btn);
-        pills.append(&model_btn);
-        pills.append(&effort_btn);
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        row.append(&to_term);
-        row.append(&gap);
-        row.append(&stop);
-        row.append(&send);
-        let composer_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        composer_box.add_css_class("composer");
-        composer_box.append(&cover);
-        composer_box.append(&pills);
-        composer_box.append(&row);
-        for w in [&to_term, &stop, &send] {
-            clickable(w);
+        let foot = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+        foot.add_css_class("chat-foot-line");
+        for w in [mode_btn.upcast_ref::<gtk::Widget>(), repo_btn.upcast_ref(), branch_btn.upcast_ref(), gap.upcast_ref(), model_btn.upcast_ref(), effort_btn.upcast_ref(), to_term.upcast_ref()] {
+            foot.append(w);
         }
 
         let bottom = gtk::Box::new(gtk::Orientation::Vertical, 6);
@@ -340,6 +427,7 @@ impl ChatView {
         bottom.append(&status_row);
         bottom.append(&card_frame);
         bottom.append(&composer_box);
+        bottom.append(&foot);
 
         // the conversation's width follows the window's, up to MAX_WIDTH
         let ruler = gtk::DrawingArea::new();
@@ -388,6 +476,9 @@ impl ChatView {
             placeholder,
             send,
             stop,
+            busy: Cell::new(false),
+            repo_btn,
+            branch_btn,
             mode_btn,
             model_btn,
             effort_btn,
@@ -422,12 +513,12 @@ impl ChatView {
         zoom();
         cv.make_tags();
         cv.paint(&app.colors.borrow());
-        cv.wire(&ruler, &to_term);
+        cv.wire(&ruler, &to_term, &add_btn);
         cv.show_pills();
         cv
     }
 
-    fn wire(self: &Rc<Self>, ruler: &gtk::DrawingArea, to_term: &gtk::Button) {
+    fn wire(self: &Rc<Self>, ruler: &gtk::DrawingArea, to_term: &gtk::Button, add_btn: &gtk::MenuButton) {
         let weak = Rc::downgrade(self);
         ruler.connect_resize(move |_, w, _| {
             if let Some(cv) = weak.upgrade() {
@@ -444,6 +535,29 @@ impl ChatView {
         self.to_chat.connect_clicked(move |_| {
             if let Some(cv) = weak.upgrade() {
                 cv.set_terminal(false, true);
+            }
+        });
+        if let Some(pop) = add_btn.popover() {
+            let weak = Rc::downgrade(self);
+            pop.connect_show(move |pop| {
+                if let Some(cv) = weak.upgrade() {
+                    pop.set_child(Some(&cv.add_menu(pop)));
+                }
+            });
+        }
+        let weak = Rc::downgrade(self);
+        self.repo_btn.connect_clicked(move |_| {
+            let Some(cv) = weak.upgrade() else { return };
+            let Some(app) = cv.app.upgrade() else { return };
+            if let Some(s) = app.session_obj(&cv.job) {
+                app.files_for_session(&s);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.branch_btn.connect_clicked(move |_| {
+            let Some(cv) = weak.upgrade() else { return };
+            if let Some(app) = cv.app.upgrade() {
+                app.show_source_for(std::path::Path::new(&cv.cwd));
             }
         });
         let weak = Rc::downgrade(self);
@@ -496,6 +610,7 @@ impl ChatView {
         self.composer.buffer().connect_changed(move |b| {
             if let Some(cv) = weak.upgrade() {
                 cv.placeholder.set_visible(b.char_count() == 0);
+                cv.show_send();
             }
         });
         let keys = gtk::EventControllerKey::new();
@@ -595,6 +710,7 @@ impl ChatView {
             if cv.root.is_mapped() && !cv.terminal.get() {
                 cv.refresh();
                 cv.expire_pending();
+                cv.show_place();
             }
             glib::ControlFlow::Continue
         });
@@ -743,7 +859,18 @@ impl ChatView {
         self.view.set_margin_end(side);
         self.bottom.set_margin_start(side);
         self.bottom.set_margin_end(side);
+        // after this layout: a change made while GTK lays the chat out doesn't lay it out again
+        let line = width - 2 * side;
+        let weak = self.root.downgrade();
+        let foot = (self.mode_btn.clone(), self.repo_btn.clone(), self.branch_btn.clone());
+        glib::idle_add_local_once(move || {
+            if weak.upgrade().is_some() {
+                fit_foot(&foot.0, &foot.1, &foot.2, line);
+            }
+        });
     }
+
+
 
     // ------------------------------------------------------------------ chat or terminal
 
@@ -1500,7 +1627,8 @@ impl ChatView {
         self.status_row.set_visible(ended || working.is_some());
         self.spinner.set_spinning(working.is_some());
         self.spinner.set_visible(working.is_some());
-        self.stop.set_visible(working.is_some());
+        self.busy.set(working.is_some());
+        self.show_send();
         self.composer.set_sensitive(!ended);
         self.send.set_sensitive(!ended);
         self.read_pills(&lines, working.is_some());
@@ -1798,19 +1926,122 @@ impl ChatView {
 
     fn show_pills(&self) {
         fn set(b: &gtk::MenuButton, text: &str) {
-            if let Some(l) = b.child().and_then(|c| c.first_child()).and_then(|l| l.downcast::<gtk::Label>().ok()) {
+            if let Some(l) = foot_label(b) {
                 l.set_text(text);
             }
         }
         let mode = self.mode_now.borrow();
-        let glyph = if matches!(mode.as_str(), "Manual" | "Plan") { "⏸\u{FE0E}" } else { "⏵⏵" };
-        set(&self.mode_btn, &if mode.is_empty() { "Mode".to_owned() } else { format!("{glyph} {mode}") });
+        set(&self.mode_btn, if mode.is_empty() { "Mode" } else { &mode });
+        if let Some(img) = self.mode_btn.child().and_then(|c| c.first_child()).and_then(|i| i.downcast::<gtk::Image>().ok()) {
+            img.set_icon_name(Some(&icons::name(mode_icon(&mode))));
+        }
         let model = self.model_now.borrow();
         set(&self.model_btn, if model.is_empty() { "Model" } else { &model });
         let effort = self.effort_now.borrow();
-        let name = prompt::EFFORTS.iter().find(|(k, _)| *k == effort.as_str()).map(|(_, n)| *n);
-        // just the level, to fit a narrow chat: the tooltip and the menu's title say it's the effort
+        // the level alone, short ("Extra" for Extra high), as under Claude's box
+        let name = prompt::EFFORTS.iter().find(|(k, _)| *k == effort.as_str()).map(|(_, n)| n.split(' ').next().unwrap_or(n));
         set(&self.effort_btn, name.unwrap_or("Effort"));
+    }
+
+    /// The round button: Stop while Claude works and the box is empty, as in Claude; Send
+    /// otherwise, lit once there's something to send.
+    fn show_send(&self) {
+        let empty = self.composer.buffer().char_count() == 0;
+        let stop = self.busy.get() && empty;
+        self.stop.set_visible(stop);
+        self.send.set_visible(!stop);
+        if empty {
+            self.send.remove_css_class("ready");
+        } else {
+            self.send.add_css_class("ready");
+        }
+    }
+
+    /// The project and branch in the line under the box.
+    fn show_place(&self) {
+        let Some(app) = self.app.upgrade() else { return };
+        let project = app.project_label(&app.project_of(&self.cwd));
+        if let Some(l) = foot_label(&self.repo_btn) {
+            if l.text() != project {
+                l.set_text(&project);
+            }
+        }
+        let branch = app.session_obj(&self.job).map(|s| sval(&s, "branch").to_owned()).unwrap_or_default();
+        self.branch_btn.set_visible(!branch.is_empty());
+        if let Some(l) = foot_label(&self.branch_btn) {
+            if l.text() != branch {
+                l.set_text(&branch);
+            }
+        }
+    }
+
+    /// The + menu: add a file to the message (as `@path`, which Claude reads), or show the
+    /// terminal.
+    fn add_menu(self: &Rc<Self>, pop: &gtk::Popover) -> gtk::Box {
+        let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        list.add_css_class("pill-menu");
+        let row = |icon: &str, name: &str, desc: &str| {
+            let b = gtk::Button::new();
+            b.add_css_class("flat");
+            b.add_css_class("pill-row");
+            let line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+            line.append(&gtk::Image::from_icon_name(&icons::name(icon)));
+            let col = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            col.append(&label(name, &["pill-row-name"]));
+            col.append(&label(desc, &["pill-row-desc"]));
+            line.append(&col);
+            b.set_child(Some(&line));
+            b
+        };
+        let file = row("folder", "Add a file…", "Puts @path in your message: Claude reads the file");
+        let weak = Rc::downgrade(self);
+        let p = pop.downgrade();
+        file.connect_clicked(move |_| {
+            if let Some(p) = p.upgrade() {
+                p.popdown();
+            }
+            if let Some(cv) = weak.upgrade() {
+                cv.pick_file();
+            }
+        });
+        let term = row("terminal", "Show the terminal", "The session as Claude Code draws it (Ctrl+`)");
+        let weak = Rc::downgrade(self);
+        let p = pop.downgrade();
+        term.connect_clicked(move |_| {
+            if let Some(p) = p.upgrade() {
+                p.popdown();
+            }
+            if let Some(cv) = weak.upgrade() {
+                cv.set_terminal(true, true);
+            }
+        });
+        list.append(&file);
+        list.append(&term);
+        list
+    }
+
+    /// A file to mention: its path, from the session's folder when it's in there.
+    fn pick_file(self: &Rc<Self>) {
+        let Some(app) = self.app.upgrade() else { return };
+        let dialog = gtk::FileDialog::builder().title("Add a file to your message").modal(true).build();
+        dialog.set_initial_folder(Some(&gtk::gio::File::for_path(&self.cwd)));
+        let weak = Rc::downgrade(self);
+        dialog.open(Some(&app.window), gtk::gio::Cancellable::NONE, move |res| {
+            let (Some(cv), Ok(f)) = (weak.upgrade(), res) else { return };
+            let Some(path) = f.path() else { return };
+            let shown = path.strip_prefix(&cv.cwd).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| path.to_string_lossy().into_owned());
+            cv.mention(&shown);
+        });
+    }
+
+    /// `@path ` at the cursor in the reply box.
+    fn mention(&self, path: &str) {
+        let buf = self.composer.buffer();
+        let mut at = buf.iter_at_mark(&buf.get_insert());
+        let mut prev = at;
+        let before = if prev.backward_char() && !prev.char().is_whitespace() { " " } else { "" };
+        buf.insert(&mut at, &format!("{before}@{path} "));
+        self.composer.grab_focus();
     }
 
     /// A pill's menu, made as it opens so its tick is on what's current.
@@ -1969,6 +2200,16 @@ impl ChatView {
         } else if let Some(text) = cmd.strip_prefix("say=") {
             self.composer.buffer().set_text(&text.replace('_', " "));
             self.send_message();
+        } else if let Some(text) = cmd.strip_prefix("draft=") {
+            // words in the reply box, not sent
+            self.composer.buffer().set_text(&text.replace('_', " "));
+        } else if cmd == "add" {
+            // the + menu, over the reply box (a picture can't show a popup)
+            if let Some(pop) = self.composer_box.first_child().and_then(|b| b.downcast::<gtk::MenuButton>().ok()).and_then(|b| b.popover()) {
+                let list = self.add_menu(&pop);
+                list.add_css_class("pill-menu-inline");
+                self.bottom.prepend(&list);
+            }
         } else if let Some(n) = cmd.strip_prefix("pick=").and_then(|n| n.parse::<usize>().ok()) {
             self.pick(n.saturating_sub(1));
         } else if let Some(n) = cmd.strip_prefix("click=").and_then(|n| n.parse::<usize>().ok()) {
@@ -2028,10 +2269,13 @@ impl ChatView {
         } else if cmd == "shifttab" {
             self.next_mode();
         } else if let Some(which) = cmd.strip_prefix("btn=") {
-            // a click on the reply box's buttons: btn=send, btn=stop
+            // a click on the reply box's buttons, and the line under it: btn=send, btn=stop,
+            // btn=repo, btn=branch
             match which {
                 "send" => self.send.emit_clicked(),
                 "stop" => self.stop.emit_clicked(),
+                "repo" => self.repo_btn.emit_clicked(),
+                "branch" => self.branch_btn.emit_clicked(),
                 _ => {}
             }
         } else if cmd == "tools" {

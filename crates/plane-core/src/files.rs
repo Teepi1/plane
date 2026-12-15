@@ -477,6 +477,8 @@ pub struct TranscriptScan {
     pub offset: u64,
     pub edits: HashMap<PathBuf, f64>,
     pub cwd: String,
+    /// When its latest plan was proposed (ExitPlanMode), 0 when it has none.
+    pub plan_at: f64,
 }
 
 const EDIT_TOOLS: [&str; 4] = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
@@ -511,7 +513,11 @@ impl TranscriptScan {
                 self.cwd = String::from_utf8_lossy(&rest[..j]).into_owned();
             }
         }
-        if !has(b"\"tool_use\"") || !(has(b"\"file_path\"") || has(b"\"notebook_path\"")) {
+        if !has(b"\"tool_use\"") {
+            return;
+        }
+        let plan = has(b"\"name\":\"ExitPlanMode\"");
+        if !plan && !(has(b"\"file_path\"") || has(b"\"notebook_path\"")) {
             return;
         }
         let Ok(v) = serde_json::from_slice::<Value>(line) else { return };
@@ -522,6 +528,10 @@ impl TranscriptScan {
                 continue;
             }
             let name = c.get("name").and_then(Value::as_str).unwrap_or("");
+            if name == "ExitPlanMode" {
+                self.plan_at = self.plan_at.max(ts.max(1.0));
+                continue;
+            }
             if !EDIT_TOOLS.contains(&name) {
                 continue;
             }
@@ -980,6 +990,11 @@ mod tests {
         let before = s.offset;
         s.update(&t); // nothing new: the partial line waits
         assert_eq!(s.offset, before);
+        assert_eq!(s.plan_at, 0.0);
+        let plan = r##"{"type":"assistant","timestamp":"2026-11-11T05:30:00Z","message":{"content":[{"type":"tool_use","name":"ExitPlanMode","input":{"plan":"# Do it"}}]}}"##;
+        std::fs::write(&t, format!("{line}\n{plan}\n")).unwrap();
+        s.update(&t);
+        assert_eq!(s.plan_at, 1794375000.0);
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

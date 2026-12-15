@@ -92,6 +92,11 @@ xdg-mime default plane-next-edit.desktop text/plain
 
 The window has a **sidebar** on the left, **tabs** in the middle and a **panel** on the
 right, as in the Claude desktop app.
+- **Title bar:** over the tabs, the open tab's name and **⋯**, a menu with your other open
+  tabs, *Show the terminal* (or the chat), *Show its files*, *Pause the session* and
+  *Close this tab*. The button on its right shows and folds the panel.
+- **Sidebar top:** the counts ("1 needs you", "2 your turn") and **?**, which lists the keys.
+- **Sidebar bottom:** your plan's usage (5-hour and weekly).
 
 The top of the sidebar is a nav, laid out like the Claude desktop app's:
 
@@ -121,7 +126,8 @@ other windows.
 - **Paused** and **In other windows** name each session's project at the end of its row.
 - **Headings:** each section has a heading row with its count. Click it (or press ← / →)
   to fold or show the section. Folded sections are remembered.
-- **Status icons:** each row's icon on the left gives its state.
+- **Status icons:** the icon at the right of each row gives its state. The session open in
+  front is tinted.
 
 | Icon | State |
 |---|---|
@@ -154,19 +160,24 @@ of text: scroll it, select across messages and copy (Ctrl+C or right-click).
 - **Plans** show where Claude proposed them.
 
 Below the conversation:
-- **The reply box.** Enter sends, Shift+Enter starts a new line. Your message shows as
-  *sending…* until it reaches the transcript. Typing while you read goes to the box, and
-  Ctrl+V in the sidebar pastes there.
-- **While Claude works,** what it's doing shows above the box, with **Stop** (Esc in the
-  session).
+- **The reply box,** as Claude's: **+** on its left (*Add a file…* puts `@path` in your
+  message; *Show the terminal*), the round send button on its right. Enter sends,
+  Shift+Enter starts a new line. Your message shows as *sending…* until it reaches the
+  transcript. Typing while you read goes to the box, and Ctrl+V in the sidebar pastes
+  there.
+- **While Claude works,** what it's doing shows above the box, and the send button turns
+  into **Stop** (Esc in the session) while the box is empty.
 - **When Claude asks something,** a card takes the box's place: the question, any command
   or file it's about, and its options as buttons. Click one or press its number. Esc
   cancels when the question allows it. An option for your own answer ("Type something.")
   opens a box for it: click it, press its number, or just start typing. Enter or *Send
   answer* sends your words. The box keeps them if the card is drawn again.
 
-Under the reply box, three menus show what the session is on and change it, as the
-desktop app's do:
+Under the reply box, one line as in Claude: the mode, the project (a click opens its
+files), the branch (a click opens Source control on that project), then the model and the
+effort, and the terminal button. In a narrow chat the branch's and project's names give
+way to their icons. The mode, model and effort are menus that change them, as the desktop
+app's do:
 - **Mode:** Manual, Accept edits, Plan or Auto (and Bypass permissions in a session started
   with it). Plane presses Shift+Tab in the session until Claude's footer shows the one you
   picked; Shift+Tab in the reply box steps to the next one, as in Claude.
@@ -178,8 +189,8 @@ desktop app's do:
 
 Model and effort wait while Claude works: typed then, they'd queue as a message.
 
-**Terminal** (or Ctrl+`) shows the session's terminal itself, and **Chat** (or Ctrl+`)
-comes back. The choice is remembered for the next session you open. Ctrl + / Ctrl − /
+The terminal button (or Ctrl+`) shows the session's terminal itself, and **Chat** (or
+Ctrl+`) comes back. The choice is remembered for the next session you open. Ctrl + / Ctrl − /
 Ctrl 0 size the chat's text.
 
 The terminal stays in the tab under the chat, at full size, running `claude attach`. The
@@ -281,6 +292,19 @@ Groups fold like the sidebar sections. Things you can do there:
 The panel shows what the session you're looking at is doing. It follows the session you
 picked on the left, or the tab in front.
 
+It opens on an **overview**, one column of sections like Claude's right pane:
+- **Tasks:** the first few, with how many are done.
+- **Environment:** its project, branch (and whether it's a worktree, ahead or behind), model
+  and permission mode.
+- **Outputs:** the files it wrote, newest first (**Show more** for the rest).
+- **Changes:** what isn't committed, with lines added and removed.
+- **Plan:** the first line of its latest plan.
+
+A heading with › opens its full view below, and so does a row: a task opens with its boxes,
+a changed file with its diff, a page, picture or markdown output in Preview (other files in
+a tab). The project opens Files and the branch opens Source control. The arrow in a view's
+header goes back to the overview.
+
 | View | Shows |
 |---|---|
 | **Tasks** | The session's task list as it works through it: done, in progress (with what it's doing now), waiting on another task, to do. Change it as in the desktop app: click a task's mark to move it on (to do → in progress → done → to do), click a task to rename it or change its description (Save, Close or Esc, Delete), and *Add a task…* under the list adds one. Claude sees the change the next time it reads its list. A list from the older TodoWrite tool is read-only: Claude rewrites it whole and would undo the change. |
@@ -289,8 +313,8 @@ picked on the left, or the tab in front.
 | **Plan** | The latest plan it proposed (when it left plan mode), rendered as a page. |
 | **Environment** | Where and how it runs: its state, model, permission mode and Claude Code version; its folder, project, branch, worktree, upstream and last commit; your enabled plugins. Every value can be selected and copied. |
 
-- **The rail** at the window's right edge has a button for each view. A view's button
-  opens the panel there; the lit one folds it away. `t` in the sidebar does the same.
+- **Show and fold** it with the button at the right of the title bar over the tabs, or `t`
+  in the sidebar. The ✕ in its header folds it too.
 - **Width:** drag the handle between the tabs and the panel. The width is remembered.
 - **Pop out:** the arrow in the panel's header moves it into a window of its own (for a
   second screen, say). The same button, or closing that window, puts it back.
@@ -360,7 +384,7 @@ in a throwaway runtime folder, so the app on your screen is never touched:
 
 | Script | Checks |
 |---|---|
-| `tools/shot.sh OUT.png [KEYS…]` | Saves a picture; keys drive it (see `shot.rs` and the `shot::arm` call in `app.rs`). `handoffs`, `source` and `plugins` switch views; `panel:tasks` (or `changes`, `preview`, `plan`, `environment`, `pop`, `off`) drives the panel, and `panel:open=PATH` previews a file (`_` for a space). In a session tab, `chat:term` switches to the terminal, `chat:say=TEXT` sends a message, `chat:pick=N` picks option N, `chat:click=N` clicks its button, `chat:key=K` presses a key in the chat (`3`, `h`), `chat:type=TEXT` types where the keyboard is, `chat:enter` presses Enter there, `chat:btn=send` (or `stop`) clicks that button, `chat:shifttab` is Shift+Tab in the reply box, `chat:menu=mode` (or `model`, `effort`) draws that menu's list over the reply box, `chat:choose=mode:Plan` (or `model:sonnet`, `effort:high`) picks from it, and `chat:tools` opens the last tool line. In the Tasks panel, `panel:task-open=ID`, `panel:task-click=ID:mark` (or `save`, `close`, `delete`), `panel:task-name=ID:TEXT`, `panel:task-desc=ID:TEXT` and `panel:task-add=TEXT` change tasks as the buttons do. Menus open as popups don't show in a picture unless a browser watches the display: `CHROME=google-chrome`. With WebKit, give it time: a page's first load took up to `PLANE_SHOT_AFTER=15` here. Keys go half a second apart, the last half a second before the picture, so after one whose effect comes later (an own answer's Enter) add a few that do nothing, such as `chat:wait`. The window is see-through: `BACKDROP=COLOR` or `BACKDROP=IMAGE` puts a wallpaper behind it (ImageMagick). `CHROME` names the browser. |
+| `tools/shot.sh OUT.png [KEYS…]` | Saves a picture; keys drive it (see `shot.rs` and the `shot::arm` call in `app.rs`). `handoffs`, `source` and `plugins` switch views; `panel:overview` (or `tasks`, `changes`, `preview`, `plan`, `environment`, `pop`, `off`) drives the panel, and `panel:open=PATH` previews a file (`_` for a space). In a session tab, `chat:term` switches to the terminal, `chat:say=TEXT` sends a message, `chat:pick=N` picks option N, `chat:click=N` clicks its button, `chat:key=K` presses a key in the chat (`3`, `h`), `chat:type=TEXT` types where the keyboard is, `chat:enter` presses Enter there, `chat:btn=send` (or `stop`, `repo`, `branch`) clicks that button, `chat:draft=TEXT` puts words in the reply box without sending them, `chat:add` draws the + menu over it, `chat:shifttab` is Shift+Tab in the reply box, `chat:menu=mode` (or `model`, `effort`) draws that menu's list over the reply box, `chat:choose=mode:Plan` (or `model:sonnet`, `effort:high`) picks from it, and `chat:tools` opens the last tool line. In the Tasks panel, `panel:task-open=ID`, `panel:task-click=ID:mark` (or `save`, `close`, `delete`), `panel:task-name=ID:TEXT`, `panel:task-desc=ID:TEXT` and `panel:task-add=TEXT` change tasks as the buttons do. In the panel's overview, `panel:click=NAME` clicks a heading or row by its name (`tasks`, `env`, `ch`, `plan`, `repo`, `branch`, `more`, `task:ID`, `ch:PATH`, `out:PATH`), and `panel:back` goes back to it. `head:more` draws the title bar's ⋯ menu. Menus open as popups don't show in a picture unless a browser watches the display: `CHROME=google-chrome`. With WebKit, give it time: a page's first load took up to `PLANE_SHOT_AFTER=15` here. Keys go half a second apart, the last half a second before the picture, so after one whose effect comes later (an own answer's Enter) add a few that do nothing, such as `chat:wait`. The window is see-through: `BACKDROP=COLOR` or `BACKDROP=IMAGE` puts a wallpaper behind it (ImageMagick). `CHROME` names the browser. |
 | `tools/demo_home.sh DIR` | Builds a made-up home to picture: projects (each with a made-up GitHub: one behind, one ahead, one in step), sessions in every state, handoffs, plugins. Its `claude attach` shows a captured screen (one session working, one asking to edit a file), steps the footer's mode on Shift+Tab as Claude does, keeps what's typed into `DIR/typed-ID`, and `claude stop ID` ends that session so it moves to Paused. Run the app with `HOME=DIR/home PATH=DIR/bin:$PATH`. |
 | `tools/editor_check.sh DIR` | Outside edits, conflicts, refused saves. |
 | `tools/files_ops_check.sh DIR` | New, rename, trash, the live tree, find a file. |
