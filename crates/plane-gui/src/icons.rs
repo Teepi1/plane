@@ -76,12 +76,18 @@ pub fn name(state: &str) -> String {
 }
 
 /// Writes the icons where the icon theme finds them. Call once, after the display opens.
+///
+/// They go in a `hicolor/scalable/actions` folder under the search path, as a theme's own
+/// icons would: GTK (4.14 at least) treats an icon found loose in a search path as a plain
+/// picture, not a symbolic one, and draws it black instead of in the CSS color.
 pub fn install() {
     let dir = plane_core::control::socket_path().parent().map(|p| p.join("plane-next-icons")).unwrap_or_else(|| std::env::temp_dir().join("plane-next-icons"));
-    let _ = std::fs::create_dir_all(&dir);
+    let actions = dir.join("hicolor").join("scalable").join("actions");
+    let _ = std::fs::create_dir_all(&actions);
     for (n, body) in ICONS {
         let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">{body}</svg>"#);
-        let _ = std::fs::write(dir.join(format!("{}.svg", name(n))), svg);
+        let _ = std::fs::write(actions.join(format!("{}.svg", name(n))), svg);
+        let _ = std::fs::remove_file(dir.join(format!("{}.svg", name(n)))); // where earlier versions put them
     }
     if let Some(display) = gdk::Display::default() {
         let theme = gtk::IconTheme::for_display(&display);
