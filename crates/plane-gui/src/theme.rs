@@ -63,7 +63,7 @@ progressbar.usage trough { margin: 0; min-height: 6px; background: alpha(@plane_
 progressbar.usage progress { margin: 0; min-width: 0; min-height: 6px; border-radius: 3px; background: @plane_ok; border: none; }
 progressbar.usage.warn progress { background: @plane_warn; }
 progressbar.usage.bad progress { background: @plane_bad; }
-scrolledwindow.list, list.sessions { background: transparent; }
+scrolledwindow.list, list.sessions, scrolledwindow.details-frame { background: transparent; }
 list.sessions row { padding: 3px 10px 3px 7px; min-height: 30px; border-left: 3px solid transparent; color: @plane_fg; font-size: 1em; }
 list.sessions row:selected { background: @term_0; border-left-color: @plane_accent; }
 list.sessions row:selected .name { font-weight: bold; }
@@ -175,7 +175,8 @@ list.sessions row:hover:not(.note), .files-page listview > row:hover {
 list.sessions row:selected:hover { background-color: mix(@term_0, @plane_fg, 0.1); }
 list.sessions row.pressed, .files-page listview > row.pressed, .files-page row .pressed { background-color: mix(@term_0, black, 0.3); box-shadow: none; }
 .more-above, .more-below { font-size: 0.85em; padding: 0 12px; }
-.details { padding: 6px 12px 4px 12px; border-top: 1px solid @plane_outline; min-height: 118px; }
+.details-frame { border-top: 1px solid @plane_outline; }
+.details { padding: 6px 12px 4px 12px; min-height: 118px; }
 .details .name { font-weight: bold; font-size: 1.05em; }
 .message { padding: 2px 12px; min-height: 22px; }
 .confirm { padding: 4px 12px; }
