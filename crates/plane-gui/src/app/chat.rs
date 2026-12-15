@@ -174,6 +174,11 @@ pub(super) struct ChatView {
     // the screen
     prompt: RefCell<Option<Prompt>>,
     shown_menu: Cell<Option<(u64, usize)>>,
+    /// The card's box for your own answer to a "Type something." option, while it shows.
+    own_box: RefCell<Option<OwnBox>>,
+    /// What you've typed there (the menu's sig, the option, the text): it outlives the card
+    /// being drawn again, as when Claude's cursor moves.
+    own: RefCell<Option<(u64, usize, String)>>,
     screen_due: Cell<bool>,
     ended: Cell<bool>,
     terminal: Cell<bool>,
@@ -184,6 +189,13 @@ pub(super) struct ChatView {
     /// The scroll range (height, page) when the position last moved: a move within the
     /// same range is you scrolling; one with a new range is the text laid out again.
     range: Cell<(f64, f64)>,
+}
+
+/// The answer box under a menu's options, for a "Type something." option.
+#[derive(Clone)]
+struct OwnBox {
+    row: gtk::Box,
+    entry: gtk::Entry,
 }
 
 impl ChatView {
@@ -339,6 +351,8 @@ impl ChatView {
             pending: RefCell::default(),
             prompt: RefCell::new(None),
             shown_menu: Cell::new(None),
+            own_box: RefCell::new(None),
+            own: RefCell::new(None),
             screen_due: Cell::new(false),
             ended: Cell::new(false),
             terminal: Cell::new(false),
@@ -743,15 +757,26 @@ impl ChatView {
         }
         let in_text = self.composer.has_focus() || self.root.root().and_then(|r| r.focus()).is_some_and(|f| f.is::<gtk::Text>());
         if self.card_frame.is_visible() && !in_text {
+            let own = self.prompt.borrow().as_ref().and_then(|p| p.options.iter().position(|o| o.type_own));
             if let Some(d) = key.to_unicode().and_then(|c| c.to_digit(10)).filter(|d| (1..=9).contains(d)) {
                 let n = self.prompt.borrow().as_ref().map_or(0, |p| p.options.len());
                 if (d as usize) <= n {
-                    self.pick(d as usize - 1);
+                    if own == Some(d as usize - 1) {
+                        self.open_own(d as usize - 1, None); // your words go in its box
+                    } else {
+                        self.pick(d as usize - 1);
+                    }
                     return glib::Propagation::Stop;
                 }
             }
             if key == gdk::Key::Escape {
                 self.term.feed_child(b"\x1b");
+                return glib::Propagation::Stop;
+            }
+            // typing when the question takes your own words starts your answer
+            if let (Some(i), Some(c)) = (own, key.to_unicode().filter(|c| !c.is_control() && !c.is_ascii_digit())) {
+                let text = format!("{}{c}", self.own.borrow().as_ref().filter(|(_, j, _)| *j == i).map(|(_, _, t)| t.as_str()).unwrap_or(""));
+                self.open_own(i, Some(&text));
                 return glib::Propagation::Stop;
             }
         }
@@ -1419,6 +1444,8 @@ impl ChatView {
             self.card.remove(&c);
         }
         let Some(p) = menu else {
+            *self.own_box.borrow_mut() = None;
+            *self.own.borrow_mut() = None;
             self.card_frame.set_visible(false);
             self.composer_box.set_visible(true);
             if self.root.is_mapped() && self.root.root().and_then(|r| r.focus()).is_none() {
@@ -1442,6 +1469,7 @@ impl ChatView {
         let options = gtk::Box::new(gtk::Orientation::Vertical, 4);
         options.add_css_class("ask-options");
         let answer_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        answer_row.add_css_class("ask-own");
         answer_row.set_visible(false);
         let answer = gtk::Entry::new();
         answer.set_hexpand(true);
@@ -1450,7 +1478,16 @@ impl ChatView {
         answer_send.add_css_class("chat-send");
         answer_row.append(&answer);
         answer_row.append(&answer_send);
-        let typing_for = Rc::new(Cell::new(usize::MAX));
+        *self.own_box.borrow_mut() = Some(OwnBox { row: answer_row.clone(), entry: answer.clone() });
+        let weak = Rc::downgrade(self);
+        let sig = p.sig;
+        answer.connect_changed(move |e| {
+            let Some(cv) = weak.upgrade() else { return };
+            let mut own = cv.own.borrow_mut();
+            if let Some((_, _, text)) = own.as_mut().filter(|(s, _, _)| *s == sig) {
+                *text = e.text().to_string();
+            }
+        });
         for (i, o) in p.options.iter().enumerate() {
             let b = gtk::Button::new();
             b.add_css_class("ask-option");
@@ -1474,14 +1511,11 @@ impl ChatView {
             b.set_child(Some(&row));
             clickable(&b);
             let weak = Rc::downgrade(self);
-            let (ar, entry, which) = (answer_row.clone(), answer.clone(), typing_for.clone());
             let type_own = o.type_own;
             b.connect_clicked(move |_| {
                 let Some(cv) = weak.upgrade() else { return };
                 if type_own {
-                    ar.set_visible(true);
-                    which.set(i);
-                    entry.grab_focus();
+                    cv.open_own(i, None);
                 } else {
                     cv.pick(i);
                 }
@@ -1494,8 +1528,9 @@ impl ChatView {
         let send_answer = move |entry: &gtk::Entry| {
             let Some(cv) = weak.upgrade() else { return };
             let text = entry.text().to_string();
-            if typing_for.get() != usize::MAX && !text.trim().is_empty() {
-                cv.answer(typing_for.get(), &text);
+            let which = cv.own.borrow().as_ref().filter(|(s, _, _)| *s == sig).map(|(_, i, _)| *i);
+            if let (Some(i), false) = (which, text.trim().is_empty()) {
+                cv.answer(i, &text);
             }
         };
         let f = send_answer.clone();
@@ -1521,8 +1556,19 @@ impl ChatView {
         }
         self.composer_box.set_visible(false);
         self.card_frame.set_visible(true);
-        if had_focus || self.root.root().and_then(|r| r.focus()).is_none() {
-            self.focus_card();
+        // a box you were typing in stays open with your words, even though the card was drawn
+        // again; and Claude's cursor on its "Type something." row means it's waiting for words
+        let kept = self.own.borrow().clone().filter(|(s, i, _)| *s == p.sig && p.options.get(*i).is_some_and(|o| o.type_own));
+        let at_own = p.options.get(p.selected).filter(|o| o.type_own).map(|_| p.selected);
+        if let Some((_, i, text)) = kept {
+            self.open_own(i, Some(&text));
+        } else if let Some(i) = at_own {
+            self.open_own(i, None);
+        } else {
+            *self.own.borrow_mut() = None;
+            if had_focus || self.root.root().and_then(|r| r.focus()).is_none() {
+                self.focus_card();
+            }
         }
         if self.near_bottom() {
             self.scroll_to_end();
@@ -1543,6 +1589,21 @@ impl ChatView {
             self.feed_later(60 * k, key);
         }
         self.feed_later(60 * delta.unsigned_abs() + 100, b"\r");
+    }
+
+    /// Opens the card's answer box for option `i` (a "Type something." one) and puts the
+    /// keyboard there; `text` is what to show in it.
+    fn open_own(self: &Rc<Self>, i: usize, text: Option<&str>) {
+        let Some(own) = self.own_box.borrow().clone() else { return };
+        let Some(sig) = self.prompt.borrow().as_ref().map(|p| p.sig) else { return };
+        let text = text.map(str::to_owned).unwrap_or_else(|| own.entry.text().to_string());
+        *self.own.borrow_mut() = Some((sig, i, text.clone()));
+        own.row.set_visible(true);
+        if own.entry.text() != text {
+            own.entry.set_text(&text);
+        }
+        own.entry.grab_focus();
+        own.entry.set_position(-1);
     }
 
     /// Your own words for a "Type something." option: its row becomes a text box in the
@@ -1626,6 +1687,40 @@ impl ChatView {
             self.send_message();
         } else if let Some(n) = cmd.strip_prefix("pick=").and_then(|n| n.parse::<usize>().ok()) {
             self.pick(n.saturating_sub(1));
+        } else if let Some(n) = cmd.strip_prefix("click=").and_then(|n| n.parse::<usize>().ok()) {
+            // click option N of the question card
+            let mut w = self.card.first_child();
+            while let Some(c) = w {
+                if c.has_css_class("ask-options") {
+                    let mut b = c.first_child();
+                    for _ in 1..n {
+                        b = b.and_then(|x| x.next_sibling());
+                    }
+                    if let Some(b) = b.and_then(|b| b.downcast::<gtk::Button>().ok()) {
+                        b.emit_clicked();
+                    }
+                }
+                w = c.next_sibling();
+            }
+        } else if let Some(name) = cmd.strip_prefix("key=") {
+            // a key pressed in the chat, as its key handler gets it (`key=3`, `key=h`)
+            if let Some(k) = gdk::Key::from_name(name) {
+                self.on_key(k, gdk::ModifierType::empty());
+            }
+        } else if let Some(text) = cmd.strip_prefix("type=") {
+            // typing into whatever has the keyboard
+            if let Some(e) = self.root.root().and_then(|r| r.focus()).and_then(|f| f.dynamic_cast::<gtk::Editable>().ok()) {
+                let mut at = e.position();
+                e.insert_text(&text.replace('_', " "), &mut at);
+                e.set_position(at);
+            }
+        } else if cmd == "enter" {
+            // Enter in whatever has the keyboard
+            if let Some(f) = self.root.root().and_then(|r| r.focus()) {
+                if let Some(entry) = f.ancestor(gtk::Entry::static_type()).and_then(|e| e.downcast::<gtk::Entry>().ok()) {
+                    entry.emit_activate();
+                }
+            }
         } else if cmd == "tools" {
             let last = self.items.borrow().iter().rposition(|i| i.kind == Kind::Tools).map(|k| k + self.first.get());
             if let Some(n) = last {

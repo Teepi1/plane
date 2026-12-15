@@ -161,7 +161,9 @@ Below the conversation:
   session).
 - **When Claude asks something,** a card takes the box's place: the question, any command
   or file it's about, and its options as buttons. Click one or press its number. Esc
-  cancels when the question allows it. An option for your own answer opens a box for it.
+  cancels when the question allows it. An option for your own answer ("Type something.")
+  opens a box for it: click it, press its number, or just start typing. Enter or *Send
+  answer* sends your words. The box keeps them if the card is drawn again.
 
 **Terminal** (or Ctrl+`) shows the session's terminal itself, and **Chat** (or Ctrl+`)
 comes back. The choice is remembered for the next session you open. Ctrl + / Ctrl − /
@@ -344,7 +346,7 @@ in a throwaway runtime folder, so the app on your screen is never touched:
 
 | Script | Checks |
 |---|---|
-| `tools/shot.sh OUT.png [KEYS…]` | Saves a picture; keys drive it (see `shot.rs` and the `shot::arm` call in `app.rs`). `handoffs`, `source` and `plugins` switch views; `panel:tasks` (or `changes`, `preview`, `plan`, `environment`, `pop`, `off`) drives the panel, and `panel:open=PATH` previews a file (`_` for a space). In a session tab, `chat:term` switches to the terminal, `chat:say=TEXT` sends a message, `chat:pick=N` picks option N and `chat:tools` opens the last tool line. With WebKit, give it time: `PLANE_SHOT_AFTER=8`. The window is see-through: `BACKDROP=COLOR` or `BACKDROP=IMAGE` puts a wallpaper behind it (ImageMagick). `CHROME` names the browser. |
+| `tools/shot.sh OUT.png [KEYS…]` | Saves a picture; keys drive it (see `shot.rs` and the `shot::arm` call in `app.rs`). `handoffs`, `source` and `plugins` switch views; `panel:tasks` (or `changes`, `preview`, `plan`, `environment`, `pop`, `off`) drives the panel, and `panel:open=PATH` previews a file (`_` for a space). In a session tab, `chat:term` switches to the terminal, `chat:say=TEXT` sends a message, `chat:pick=N` picks option N, `chat:click=N` clicks its button, `chat:key=K` presses a key in the chat (`3`, `h`), `chat:type=TEXT` types where the keyboard is, `chat:enter` presses Enter there, and `chat:tools` opens the last tool line. With WebKit, give it time: `PLANE_SHOT_AFTER=8`. The window is see-through: `BACKDROP=COLOR` or `BACKDROP=IMAGE` puts a wallpaper behind it (ImageMagick). `CHROME` names the browser. |
 | `tools/demo_home.sh DIR` | Builds a made-up home to picture: projects (each with a made-up GitHub: one behind, one ahead, one in step), sessions in every state, handoffs, plugins. Its `claude attach` shows a captured screen (one session working, one asking to edit a file) and keeps what's typed into `DIR/typed-ID`. Run the app with `HOME=DIR/home PATH=DIR/bin:$PATH`. |
 | `tools/editor_check.sh DIR` | Outside edits, conflicts, refused saves. |
 | `tools/files_ops_check.sh DIR` | New, rename, trash, the live tree, find a file. |
