@@ -183,8 +183,10 @@ def parse_prompt(lines):
             if num_col is not None and abs(col - num_col) > 1:
                 break
             num_col = col
-            opts.append({"n": int(m.group(2)), "label": m.group(3), "desc": " ".join(reversed(pending)),
-                         "selected": "❯" in ln[:col]})
+            # a description in a column of its own: "2.  Opus 5.5        For complex work"
+            label, _, inline = re.sub(r"(?<=✔)  +|   +", "\0", m.group(3).strip(), count=1).partition("\0")
+            desc = " ".join(x for x in (inline.strip(), " ".join(reversed(pending))) if x)
+            opts.append({"n": int(m.group(2)), "label": label.strip(), "desc": desc, "selected": "❯" in ln[:col]})
             pending, skipped = [], 0
             if int(m.group(2)) == 1:
                 i -= 1
@@ -192,6 +194,8 @@ def parse_prompt(lines):
         elif num_col is not None and _indent(ln) > num_col + 1 and not HINT.search(ln):
             pending.append(ln.strip())
             skipped = 0
+        elif not opts and (ln.strip().startswith("▸") or "←/→" in ln):
+            pass  # under the /model picker's rows: "▸ More models", "◐ Medium effort ←/→ to adjust"
         elif not opts and not pending:
             break  # not a numbered menu; try the plain kind below
         else:
@@ -287,6 +291,72 @@ if pyte is not None:
             self.cursor.attrs = self.cursor.attrs._replace(blink=dim)
 
 
+# The permission modes Shift+Tab steps through (as Claude's footer names them), the models
+# Claude's /model picker offers (alias, name, what for) and the effort levels: the same lists
+# as the desktop app's (plane-core prompt.rs).
+MODES = [("Manual", "Asks before it edits files or runs commands"),
+         ("Accept edits", "Edits files without asking; asks before commands"),
+         ("Plan", "Reads and plans; changes nothing until you approve"),
+         ("Auto", "Runs what it judges safe and blocks risky actions")]
+MODELS = [("default", "Default", "The recommended model"), ("opus", "Opus", "For complex work and everyday tasks"),
+          ("fable", "Fable", "For your toughest challenges"), ("sonnet", "Sonnet", "Most efficient for simpler tasks"),
+          ("haiku", "Haiku", "Fastest for quick answers")]
+EFFORTS = [("low", "Low"), ("medium", "Medium"), ("high", "High"), ("xhigh", "Extra high"), ("max", "Max")]
+
+
+def _bottom(display, n):
+    return [ln.strip() for ln in reversed(display) if ln.strip()][:n]
+
+
+def screen_mode(display):
+    """The permission mode Claude's footer shows ("⏵⏵ accept edits on" -> "Accept edits")."""
+    for ln in _bottom(display, 4):
+        m = re.match(r"^(?:⏵⏵|⏸|⏵)\s*(.+?) on(?:$|[ (·❯])", ln)
+        if m:
+            name = re.sub(r" mode$", "", m.group(1).strip())
+            return name[:1].upper() + name[1:]
+    return None
+
+
+def screen_effort(display):
+    """The effort level shown over the input box ("● high · /effort" -> "high")."""
+    for ln in _bottom(display, 16):
+        m = re.search(r"(\S+) · /effort$", ln)
+        if m and m.group(1) in dict(EFFORTS):
+            return m.group(1)
+    return None
+
+
+def working_line(display):
+    """Claude's "esc to interrupt" line while it works, or None while it waits for you."""
+    return next((ln.strip() for ln in list(display)[::-1][:24] if "esc to interrupt" in ln.lower()), None)
+
+
+def model_name(model_id):
+    """claude-opus-5-5 -> Opus 5.5; claude-haiku-4-5-20251001 -> Haiku 4.5."""
+    mid = str(model_id or "").split("[")[0].strip()
+    if not mid.startswith("claude-"):
+        return None
+    parts = [x for x in mid[len("claude-"):].split("-") if not (len(x) == 8 and x.isdigit())]
+    family = next((x for x in parts if x[:1].isalpha()), None)
+    if not family:
+        return None
+    version = ".".join(x for x in parts if x.isdigit())
+    return family[:1].upper() + family[1:] + (f" {version}" if version else "")
+
+
+def switched_model(rec):
+    """The model a transcript line moves the session to: a reply's, or /model's answer."""
+    msg = rec.get("message") or {}
+    if rec.get("type") == "assistant":
+        return model_name(msg.get("model"))
+    content = msg.get("content")
+    if isinstance(content, list):
+        content = next((c.get("text") for c in content if isinstance(c, dict) and c.get("text")), "")
+    m = re.match(r"\s*<local-command-stdout>Set model to `?([^`]+?)`?(?: and | for |</)", str(content or ""))
+    return m.group(1).replace(" (default)", "").strip() if m else None
+
+
 class PtyScreen:
     """A Claude TUI running in a pty, mirrored onto a pyte screen."""
 
@@ -295,6 +365,7 @@ class PtyScreen:
         self.lock = threading.RLock()
         self.listeners = set()  # queues of the phones watching
         self.prompt = None
+        self.mode = self.effort = None  # what the footer last showed
         self.raw = bytearray()  # everything printed (Starter reads its result from it)
         self.dead = False
         self.last_output = time.time()
@@ -394,13 +465,15 @@ class PtyScreen:
             self._dirty.clear()
             with self.lock:
                 p = parse_prompt(self.screen.display)
-            if (p or {}).get("sig") != (self.prompt or {}).get("sig"):
-                self.prompt = p
+                mode = screen_mode(self.screen.display) or self.mode
+                effort = screen_effort(self.screen.display) or self.effort
+            if (p or {}).get("sig") != (self.prompt or {}).get("sig") or (mode, effort) != (self.mode, self.effort):
+                self.prompt, self.mode, self.effort = p, mode, effort
                 self.broadcast("screen", self.screen_state())
         self.broadcast("screen", self.screen_state())
 
     def screen_state(self):
-        return {"prompt": self.prompt, "attached": not self.dead}
+        return {"prompt": self.prompt, "attached": not self.dead, "mode": self.mode, "effort": self.effort}
 
     def broadcast(self, kind, data):
         with self.lock:
@@ -567,6 +640,28 @@ class Attach(PtyScreen):
                 return
             log(f"{self.job}: message still in the input box, pressing Enter again")
             self.write(b"\r")
+
+    def set_mode(self, target):
+        """Step the mode with Shift+Tab, as in the terminal, until the footer shows `target`."""
+        with self.lock:
+            last = screen_mode(self.screen.display)
+        if last == target:
+            return
+        for _ in range(7):
+            self.write(b"\x1b[Z")
+            end = time.time() + 2.0
+            while time.time() < end and not self.dead:
+                time.sleep(0.1)
+                with self.lock:
+                    now = screen_mode(self.screen.display)
+                if now == target:
+                    return
+                if now and now != last:
+                    last = now
+                    break
+            else:
+                raise LookupError(f"Couldn't switch to {target}: Claude didn't answer Shift+Tab.")
+        raise LookupError(f"Couldn't switch to {target}: Claude doesn't offer it in this session.")
 
     def on_exit(self):
         self.hub.attach_gone(self)
@@ -840,6 +935,7 @@ class Transcript:
         self.by_tool = {}
         self.lock = threading.Lock()
         self.changed_from = None
+        self.model = ""  # the model it's on: the last reply's, or a /model switch since
 
     def refresh(self):
         """Read what's new; returns the first index that changed, or None."""
@@ -885,7 +981,13 @@ class Transcript:
 
     def _add(self, rec):
         kind = rec.get("type")
-        if kind not in ("user", "assistant") or rec.get("isSidechain") or rec.get("isMeta"):
+        if kind not in ("user", "assistant") or rec.get("isSidechain"):
+            return
+        model = switched_model(rec)
+        if model and model != self.model:
+            self.model = model
+            self._mark(len(self.items))  # nothing new to show, but the phone hears of it
+        if rec.get("isMeta"):
             return
         msg = rec.get("message") or {}
         content = msg.get("content")
@@ -940,7 +1042,7 @@ class Transcript:
         with self.lock:
             first = max(0, len(self.items) - CHAT_LIMIT)
             start = first if start is None else max(start, first)
-            return {"start": start, "total": len(self.items), "items": self.items[start:]}
+            return {"start": start, "total": len(self.items), "items": self.items[start:], "model": self.model}
 
 
 # ---------------------------------------------------------------- push notifications (Web Push)
@@ -2068,6 +2170,28 @@ class Handler(BaseHTTPRequestHandler):
                                   f"(“{short}”). Send or clear it there, then try again.")
             a.send_text(text)
             hub.store.poke()
+        elif action == "mode":
+            target = str(b.get("mode") or "")
+            if not target:
+                return self.fail(400, "Which mode?")
+            a = hub.attach(job)
+            a.wait_ready()
+            a.set_mode(target)
+        elif action in ("model", "effort"):
+            value = str(b.get(action) or "")
+            known = [m[0] for m in MODELS] if action == "model" else [e[0] for e in EFFORTS]
+            if value not in known:
+                return self.fail(400, f"No such {action}: {value}")
+            a = hub.attach(job)
+            a.wait_ready()
+            with a.lock:
+                busy = working_line(a.screen.display) is not None
+            if busy:
+                raise LookupError(f"Claude is working: change the {action} once it's done (or Stop it first).")
+            typed = a.draft() if not a.prompt else ""
+            if typed:
+                raise LookupError("Not changed: the laptop has unsent text in this session's message box.")
+            a.send_text(f"/{action} {value}")
         elif action == "choose":
             a = hub.attach(job, create=False)
             if not a:

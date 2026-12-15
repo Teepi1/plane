@@ -235,11 +235,42 @@ case "\$*" in
         id=\$2
         screen="$d/screens/\$id.txt"
         [ -f "\$screen" ] || screen="$here/tests/screens/idle.txt"
-        cat "\$screen"
         stty raw -echo 2>/dev/null
-        exec cat > "$d/typed-\$id" ;;
+        exec python3 "$d/bin/attach.py" "\$screen" "$d/typed-\$id" ;;
+    "stop "*)
+        # pausing: the session's process ends, so its row loses its pid
+        python3 -c 'import json, sys
+f, job = sys.argv[1:]; rows = json.load(open(f))
+hit = [r for r in rows if r.get("id") == job]
+for r in hit: r["pid"] = None
+json.dump(rows, open(f, "w"), indent=1); sys.exit(0 if hit else 1)' "$d/agents.json" "\$2" || { echo "no such job: \$2" >&2; exit 1; } ;;
     *) echo "demo claude: \$*" >&2; exit 1 ;;
 esac
 EOF
+# what attach runs: shows the screen, keeps the keys, and steps the mode on Shift+Tab as
+# Claude does (Manual, Accept edits, Plan, Auto)
+cat > "$d/bin/attach.py" <<'PY'
+import os, sys
+screen, typed = sys.argv[1], sys.argv[2]
+lines = open(screen).read().rstrip("\n").split("\n")
+modes = ["⏸ manual mode on · ? for shortcuts", "⏵⏵ accept edits on (shift+tab to cycle)",
+         "⏸ plan mode on (shift+tab to cycle)", "⏵⏵ auto mode on (shift+tab to cycle)"]
+foot = next((i for i in range(len(lines) - 1, max(-1, len(lines) - 5), -1)
+             if lines[i].strip().startswith(("⏸", "⏵⏵"))), None)
+def show():
+    os.write(1, ("\x1b[H\x1b[2J" + "\r\n".join(lines)).encode())
+show()
+with open(typed, "ab", buffering=0) as out:
+    while True:
+        data = os.read(0, 4096)
+        if not data:
+            break
+        out.write(data)
+        for _ in range(data.count(b"\x1b[Z")):
+            if foot is not None:
+                now = next((k for k, m in enumerate(modes) if m.split(" on")[0] in lines[foot]), 0)
+                lines[foot] = "  " + modes[(now + 1) % len(modes)]
+                show()
+PY
 chmod +x "$d/bin/claude"
 echo "demo home in $h"

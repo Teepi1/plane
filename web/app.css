@@ -147,6 +147,13 @@ textarea.field { max-height: 9.5em; }
 .send { min-height: 46px; padding: 0 18px; border-radius: 14px; border: 0; background: var(--accent); color: var(--on-accent); font-weight: 700; font-size: 16px; cursor: pointer; }
 .send[disabled] { opacity: .6; }
 .subbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.pills { display: flex; gap: 6px; flex-wrap: wrap; }
+.pill { position: relative; display: inline-flex; align-items: center; min-height: 36px; padding: 0 26px 0 12px; border-radius: 18px;
+  border: 1px solid var(--line); background: var(--surface); color: var(--fg); font-size: 14px; max-width: 100%; }
+.pill::after { content: "▾"; position: absolute; right: 10px; color: var(--muted); font-size: 12px; }
+.pill span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pill select { position: absolute; inset: 0; opacity: 0; width: 100%; font-size: 16px; }
+.pill.off { color: var(--muted); }
 .inrow.three { grid-template-columns: auto minmax(0, 1fr) auto; }
 .add { min-height: 46px; min-width: 56px; padding: 0 12px; border-radius: 14px; border: 1px solid var(--line); background: var(--surface);
   color: var(--accent); font-weight: 600; font-size: 16px; cursor: pointer; }

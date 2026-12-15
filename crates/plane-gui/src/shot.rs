@@ -57,6 +57,8 @@ pub fn arm(window: &gtk::ApplicationWindow, press: std::rc::Rc<dyn Fn(&str)>) {
             let Some(at) = parent.compute_point(&content, &gtk::graphene::Point::new((rect.x() + rect.width() / 2) as f32, (rect.y() + rect.height()) as f32)) else { continue };
             let (pw, ph) = if p.width() > 0 { (p.width(), p.height()) } else { (p.measure(gtk::Orientation::Horizontal, -1).1, p.measure(gtk::Orientation::Vertical, -1).1) };
             let x = (at.x() - pw as f32 / 2.0).clamp(0.0, (width - pw).max(0) as f32);
+            // one that opens upward (the reply box's menus) sits above the place it points at
+            let at = if p.position() == gtk::PositionType::Top { gtk::graphene::Point::new(at.x(), (at.y() - rect.height() as f32 - ph as f32).max(0.0)) } else { at };
             let paint = gtk::WidgetPaintable::new(Some(&p));
             snap.save();
             snap.translate(&gtk::graphene::Point::new(x, at.y()));

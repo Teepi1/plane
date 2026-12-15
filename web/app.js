@@ -626,9 +626,14 @@ function itemHtml(it, idx, open) {
   return "";
 }
 
+const PILL_MODES = ["Manual", "Accept edits", "Plan", "Auto"];
+const PILL_MODELS = [["default", "Default"], ["opus", "Opus"], ["fable", "Fable"], ["sonnet", "Sonnet"], ["haiku", "Haiku"]];
+const PILL_EFFORTS = [["low", "Low"], ["medium", "Medium"], ["high", "High"], ["xhigh", "Extra high"], ["max", "Max"]];
+
 function chatView(id, wake) {
   let items = [], base = 0, pending = [], prompt = null, info = "", planOpen = false, atts = [];
   let typed = null, lostMenu;  // typed {sig, i, text}: the answer being typed for "Type something."
+  let mode = "", effort = "", model = "";  // what the session is on: its footer, its transcript
   const typingAnswer = () => !!typed && !!document.activeElement && document.activeElement.id === "typedIn";
   const open = new Set();
   const openedAt = Date.now();
@@ -685,6 +690,7 @@ function chatView(id, wake) {
     if (focused && $("#draft")) { // don't rebuild the box you're typing in
       const sb = $("#subbar");
       if (sb) sb.innerHTML = subbar(s);
+      renderPills();
       return;
     }
     bottom.innerHTML = `<div class="composer" id="composer">${info ? `<span class="inline-err">${esc(info)}</span>` : ""}
@@ -693,8 +699,45 @@ function chatView(id, wake) {
       <textarea class="field" id="draft" rows="1" placeholder="Message" aria-label="Message">${esc(draft)}</textarea>
       <button class="send" id="sendBtn">Send</button></div>
       <input type="file" id="fileIn" multiple hidden>
+      <div class="pills" id="pills">${pillsHtml(s)}</div>
       <div class="subbar" id="subbar">${subbar(s)}</div></div>`;
     grow(); renderAtts();
+  }
+
+  // mode, model and effort: native pickers under the message box, as the laptop's menus
+  function pillsHtml(s) {
+    const working = !!(s && s.state === "working" && !s.stopped);
+    const modes = mode && !PILL_MODES.includes(mode) ? [...PILL_MODES, mode] : PILL_MODES;
+    const cur = PILL_MODELS.find(([a, n]) => a !== "default" && (model === n || model.startsWith(n + " ")));
+    const eff = PILL_EFFORTS.find(([k]) => k === effort);
+    const pick = (name, shown, opts, now, off, tip) => `<label class="pill${off ? " off" : ""}" title="${esc(tip)}"><span>${esc(shown)}</span>
+      <select data-pill="${name}" aria-label="${esc(tip)}" ${off ? "disabled" : ""}>${now ? "" : `<option selected disabled value="">${esc(shown)}</option>`}
+      ${opts.map(([v, t]) => `<option value="${esc(v)}" ${v === now ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></label>`;
+    return pick("mode", mode ? `${/^(Manual|Plan)$/.test(mode) ? "⏸\uFE0E" : "⏵⏵"} ${mode}` : "Mode", modes.map(m => [m, m]), mode, false, "Permission mode")
+      + pick("model", model || "Model", [...PILL_MODELS.map(([a, n]) => [a, n]), ["more", "More models…"]], cur ? cur[0] : "", working,
+        working ? "Model: change it once Claude is done" : "Model (also your default for new sessions)")
+      + pick("effort", eff ? `${eff[1]} effort` : "Effort", PILL_EFFORTS, eff ? effort : "", working,
+        working ? "Effort: change it once Claude is done" : "Effort: faster to smarter");
+  }
+  function renderPills() {
+    const box = $("#pills");
+    if (!box || (document.activeElement && box.contains(document.activeElement))) return;
+    box.innerHTML = pillsHtml(sessionById(id));
+  }
+  async function setPill(name, value) {
+    if (!value) return;
+    try {
+      if (name === "mode") { info = ""; await api(`/api/session/${id}/mode`, { mode: value }); }
+      else if (name === "model" && value === "more") await api(`/api/session/${id}/send`, { text: "/model" });
+      else {
+        await api(`/api/session/${id}/${name}`, { [name]: value });
+        if (name === "model") model = (PILL_MODELS.find(([a]) => a === value) || [, value])[1];
+        else effort = value;
+      }
+      info = "";
+    } catch (e) { info = e.message; }
+    document.activeElement && document.activeElement.blur();
+    renderBottom();
   }
 
   function subbar(s) {
@@ -775,12 +818,14 @@ function chatView(id, wake) {
 
   const st = stream(`/api/session/${id}/stream${wake ? "?wake=1" : ""}`, {
     chat(v) {
+      if (v.model && v.model !== model) { model = v.model; renderPills(); }
       // v.start is the server's index of v.items[0]; base is the server index of items[0]
       if (!items.length || v.start < base || v.start > base + items.length) { items = v.items.slice(); base = v.start; open.clear(); }
       else items = items.slice(0, v.start - base).concat(v.items);
       renderChat();
     },
     screen(v) {
+      if ((v.mode && v.mode !== mode) || (v.effort && v.effort !== effort)) { mode = v.mode || mode; effort = v.effort || effort; renderPills(); }
       const before = prompt && prompt.sig;
       prompt = v.prompt;
       const now = prompt && prompt.sig;
@@ -828,7 +873,10 @@ function chatView(id, wake) {
     if (e.target.closest("[data-kbd]")) { e.preventDefault(); $("#draft") && $("#draft").blur(); }
     else if (e.target.closest("#sendBtn") && document.activeElement && document.activeElement.id === "draft") e.preventDefault();
   };
-  const onPick = e => { if (e.target.id === "fileIn" && e.target.files.length) { addFiles([...e.target.files]); e.target.value = ""; } };
+  const onPick = e => {
+    if (e.target.id === "fileIn" && e.target.files.length) { addFiles([...e.target.files]); e.target.value = ""; }
+    if (e.target.dataset && e.target.dataset.pill) setPill(e.target.dataset.pill, e.target.value);
+  };
   app.addEventListener("focusin", onFocus);
   app.addEventListener("focusout", onFocus);
   app.addEventListener("pointerdown", onPress);

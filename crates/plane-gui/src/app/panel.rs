@@ -15,10 +15,10 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gtk::prelude::*;
-use gtk::{gdk, glib, pango};
+use gtk::{gdk, gio, glib, pango};
 use plane_core::repo::{self, GitFacts};
 use plane_core::state::session_state;
-use plane_core::tasks::{self, Status, Task};
+use plane_core::tasks::{self, Edit, Status, Task};
 use plane_core::{files, num, pget, py_str, truthy};
 use serde_json::{json, Value};
 use sourceview5 as sv;
@@ -102,6 +102,8 @@ pub(super) struct Panel {
     tasks_level: gtk::LevelBar,
     tasks_list: gtk::ListBox,
     tasks_note: gtk::Label,
+    /// "Add a task…": under the list, for a list that can be changed.
+    tasks_add: gtk::Entry,
     ch_head: gtk::Label,
     ch_list: gtk::ListBox,
     ch_note: gtk::Label,
@@ -128,8 +130,15 @@ pub(super) struct Panel {
     shown: RefCell<HashMap<PView, String>>,
     last_read: Cell<f64>,
     reading: Cell<bool>,
-    /// Tasks whose description is unfolded (by id).
+    /// Tasks open (by id): their description shows, and on a list that can be changed, a
+    /// box to rename them and change it.
     unfolded: RefCell<HashSet<String>>,
+    /// The session whose tasks show, and whether its list can be changed.
+    tasks_sid: RefCell<String>,
+    tasks_editable: Cell<bool>,
+    /// What's typed in an open task's boxes (name, description), by id: kept when the list
+    /// is drawn again because Claude changed it.
+    task_drafts: Drafts,
     /// The file whose diff Changes shows.
     ch_sel: RefCell<Option<PathBuf>>,
     save_gen: Cell<u32>,
@@ -207,10 +216,16 @@ pub(super) fn build() -> Panel {
     tasks_list.set_selection_mode(gtk::SelectionMode::None);
     tasks_list.set_activate_on_single_click(true);
     let tasks_note = note("");
+    let tasks_add = gtk::Entry::new();
+    tasks_add.set_placeholder_text(Some("Add a task…"));
+    tasks_add.add_css_class("task-add");
+    tasks_add.set_tooltip_text(Some("Enter adds it to the end of the session's list; Claude sees it the next time it reads the list"));
+    tasks_add.set_visible(false);
     tasks_box.append(&tasks_head);
     tasks_box.append(&tasks_level);
     tasks_box.append(&tasks_note);
     tasks_box.append(&tasks_list);
+    tasks_box.append(&tasks_add);
     stack.add_named(&scrolled(&tasks_box), Some("tasks"));
 
     // ---- Changes: the files over the selected one's diff
@@ -321,6 +336,7 @@ pub(super) fn build() -> Panel {
         tasks_level,
         tasks_list,
         tasks_note,
+        tasks_add,
         ch_head,
         ch_list,
         ch_note,
@@ -343,6 +359,9 @@ pub(super) fn build() -> Panel {
         last_read: Cell::new(0.0),
         reading: Cell::new(false),
         unfolded: RefCell::new(HashSet::new()),
+        tasks_sid: RefCell::default(),
+        tasks_editable: Cell::new(false),
+        task_drafts: Rc::default(),
         ch_sel: RefCell::new(None),
         save_gen: Cell::new(0),
     }
@@ -424,6 +443,20 @@ struct EnvData {
 fn read_env(dir: PathBuf, transcript: Option<PathBuf>) -> EnvData {
     let fact = |key: &str| transcript.as_deref().and_then(|t| files::last_string(t, key, |v| !v.is_empty() && !v.starts_with('<'))).unwrap_or_default();
     EnvData { git: repo::git_facts(&dir), model: fact("model"), version: fact("version"), mode: fact("permissionMode") }
+}
+
+/// The transcript's permission mode, named as Claude's footer names it.
+fn start_mode(raw: &str) -> String {
+    let name = match raw {
+        "" => return String::new(),
+        "default" => "Manual",
+        "acceptEdits" => "Accept edits",
+        "plan" => "Plan",
+        "auto" => "Auto",
+        "bypassPermissions" => "Bypass permissions",
+        other => other,
+    };
+    format!("{name} (at start)")
 }
 
 // ------------------------------------------------------------------ the app's side
@@ -509,6 +542,34 @@ impl App {
                 }
             }
             app.refresh_panel(true);
+        });
+        // changing tasks: the rows' buttons name their task
+        let group = gio::SimpleActionGroup::new();
+        for name in ["cycle", "save", "delete", "close"] {
+            let a = gio::SimpleAction::new(name, Some(glib::VariantTy::STRING));
+            let weak = Rc::downgrade(self);
+            a.connect_activate(move |a, v| {
+                let (Some(app), Some(id)) = (weak.upgrade(), v.and_then(|v| v.str().map(str::to_owned))) else { return };
+                app.task_action(a.name().as_str(), &id);
+            });
+            group.add_action(&a);
+        }
+        p.tasks_list.insert_action_group("task", Some(&group));
+        let weak = Rc::downgrade(self);
+        p.tasks_add.connect_activate(move |e| {
+            let Some(app) = weak.upgrade() else { return };
+            let text = e.text().to_string();
+            if text.trim().is_empty() {
+                return;
+            }
+            let sid = app.panel.tasks_sid.borrow().clone();
+            match tasks::add(&app.env.claude, &sid, &text, "") {
+                Ok(_) => {
+                    e.set_text("");
+                    app.refresh_panel(true);
+                }
+                Err(err) => app.say(&format!("couldn't add the task: {err}"), "warn"),
+            }
         });
         // Changes: a click shows the diff, a double-click (or Enter, or Open) opens the file
         let weak = Rc::downgrade(self);
@@ -818,8 +879,16 @@ impl App {
         let p = &self.panel;
         let sid = subject.and_then(|s| s.session.as_ref()).map(|o| sval(o, "sessionId").to_owned()).unwrap_or_default();
         let list = if sid.is_empty() { vec![] } else { tasks::read(&self.env.claude, &sid) };
+        let editable = tasks::editable(&self.env.claude, &sid);
+        if *p.tasks_sid.borrow() != sid {
+            p.task_drafts.borrow_mut().clear();
+            p.tasks_add.set_text("");
+        }
+        *p.tasks_sid.borrow_mut() = sid.clone();
+        p.tasks_editable.set(editable);
+        p.tasks_add.set_visible(editable && subject.is_some());
         let unfolded = p.unfolded.borrow().clone();
-        let print = format!("{sid}|{list:?}|{:?}", {
+        let print = format!("{sid}|{editable}|{list:?}|{:?}", {
             let mut u: Vec<_> = unfolded.iter().collect();
             u.sort();
             u
@@ -828,6 +897,12 @@ impl App {
             return;
         }
         p.shown.borrow_mut().insert(PView::Tasks, print);
+        // the box you're typing in, to give the keyboard back once the list is drawn again
+        let typing = p.tasks_list.root().and_then(|r| r.focus()).filter(|f| f.is_ancestor(&p.tasks_list)).and_then(|f| {
+            let row = f.ancestor(gtk::ListBoxRow::static_type())?;
+            let field = if f.ancestor(gtk::TextView::static_type()).is_some() || f.is::<gtk::TextView>() { "desc" } else { "subject" };
+            Some((row.widget_name().to_string(), field))
+        });
         p.tasks_list.remove_all();
         let total = list.len();
         let done = list.iter().filter(|t| t.status == Status::Completed).count();
@@ -837,6 +912,8 @@ impl App {
             "Pick a session on the left, or a tab, to see its tasks."
         } else if sid.is_empty() {
             "This isn't a session: no tasks."
+        } else if total == 0 && editable {
+            "No tasks yet. Add one below, or a session makes a list when a job has several steps."
         } else if total == 0 {
             "No tasks yet. A session makes a list when a job has several steps."
         } else {
@@ -854,8 +931,18 @@ impl App {
             }
             p.tasks_head.set_text(&head);
         }
+        let drafts = p.task_drafts.clone();
+        drafts.borrow_mut().retain(|id, _| list.iter().any(|t| t.id == *id) && unfolded.contains(id));
         for t in &list {
-            p.tasks_list.append(&task_row(t, unfolded.contains(&t.id)));
+            let row = task_row(t, unfolded.contains(&t.id), editable.then_some(&drafts));
+            if let Some((id, field)) = &typing {
+                if *id == t.id {
+                    if let Some(w) = find_named(row.upcast_ref(), field) {
+                        w.grab_focus();
+                    }
+                }
+            }
+            p.tasks_list.append(&row);
         }
         // the rail says it too
         if let Some((_, b)) = p.rail_btns.iter().find(|(v, _)| *v == PView::Tasks) {
@@ -863,6 +950,59 @@ impl App {
             let what = if total > 0 { format!("Tasks · {done} of {total} done") } else { "Tasks".into() };
             b.set_tooltip_text(Some(&if open { format!("{what} · click to fold the panel") } else { what }));
         }
+    }
+
+    /// A task row's button: `cycle` its status, `save` what its boxes say, `delete` it, or
+    /// `close` its boxes.
+    fn task_action(self: &Rc<Self>, what: &str, id: &str) {
+        let p = &self.panel;
+        let sid = p.tasks_sid.borrow().clone();
+        let list = tasks::read(&self.env.claude, &sid);
+        let Some(t) = list.iter().find(|t| t.id == id) else { return };
+        let result = match what {
+            "cycle" => {
+                let next = match t.status {
+                    Status::Pending => Status::InProgress,
+                    Status::InProgress => Status::Completed,
+                    Status::Completed => Status::Pending,
+                };
+                tasks::edit(&self.env.claude, &sid, id, Edit::Status(next))
+            }
+            "save" => {
+                let (name, desc) = p.task_drafts.borrow().get(id).cloned().unwrap_or_else(|| (t.subject.clone(), t.description.clone()));
+                let mut r = Ok(());
+                if name.trim() != t.subject {
+                    r = tasks::edit(&self.env.claude, &sid, id, Edit::Subject(name));
+                }
+                if r.is_ok() && desc.trim() != t.description {
+                    r = tasks::edit(&self.env.claude, &sid, id, Edit::Description(desc));
+                }
+                if r.is_ok() {
+                    p.task_drafts.borrow_mut().remove(id);
+                    p.unfolded.borrow_mut().remove(id);
+                }
+                r
+            }
+            "delete" => {
+                let r = tasks::edit(&self.env.claude, &sid, id, Edit::Delete);
+                if r.is_ok() {
+                    p.task_drafts.borrow_mut().remove(id);
+                    p.unfolded.borrow_mut().remove(id);
+                    self.say(&format!("took out task #{id}: {}", t.subject), "info");
+                }
+                r
+            }
+            _ => {
+                p.task_drafts.borrow_mut().remove(id);
+                p.unfolded.borrow_mut().remove(id);
+                Ok(())
+            }
+        };
+        if let Err(e) = result {
+            self.say(&format!("couldn't change the task: {e}"), "warn");
+        }
+        p.shown.borrow_mut().remove(&PView::Tasks);
+        self.refresh_panel(true);
     }
 
     // ------------------------------------------------------------------ Changes
@@ -967,8 +1107,22 @@ impl App {
                     rows.push(("started", ago(started)));
                 }
                 if let Some(d) = &data {
-                    rows.push(("model", d.model.clone()));
-                    rows.push(("permissions", d.mode.clone()));
+                    // The open chat reads the mode off the screen, so it follows Shift+Tab; the
+                    // transcript only has the mode the session started in.
+                    let job = py_str(pget(o, "id"));
+                    let live = self.tabs.borrow().iter().find_map(|t| {
+                        let c = t.chat.borrow().clone()?;
+                        let (j, mode, model) = c.live();
+                        (j == job).then_some((mode, model))
+                    });
+                    let (mode, model) = live.unwrap_or_default();
+                    let model = if model.is_empty() { plane_core::chat::model_name(&d.model).unwrap_or_else(|| d.model.clone()) } else { model };
+                    rows.push(("model", model));
+                    if mode.is_empty() {
+                        rows.push(("mode", start_mode(&d.mode)));
+                    } else {
+                        rows.push(("mode", mode));
+                    }
                     rows.push(("Claude Code", d.version.clone()));
                 }
                 rows.push(("job", py_str(pget(o, "id"))));
@@ -1067,6 +1221,60 @@ impl App {
         match what {
             "pop" => self.pop_panel(),
             "off" => self.set_panel(false, None),
+            // changing tasks, as the buttons do: task-open=ID, task=cycle:ID (or save, delete,
+            // close), task-name=ID:TEXT, task-desc=ID:TEXT, task-add=TEXT (`_` for a space)
+            v if v.starts_with("task-open=") => {
+                self.panel.unfolded.borrow_mut().insert(v["task-open=".len()..].to_owned());
+                self.panel.shown.borrow_mut().remove(&PView::Tasks);
+                self.refresh_panel(true);
+            }
+            v if v.starts_with("task=") => {
+                if let Some((what, id)) = v["task=".len()..].split_once(':') {
+                    self.task_action(what, id);
+                }
+            }
+            v if v.starts_with("task-name=") || v.starts_with("task-desc=") => {
+                let (field, rest) = match v.strip_prefix("task-name=") {
+                    Some(rest) => ("subject", rest),
+                    None => ("desc", &v["task-desc=".len()..]),
+                };
+                let Some((id, text)) = rest.split_once(':') else { return };
+                let text = text.replace('_', " ");
+                let mut r = self.panel.tasks_list.first_child();
+                while let Some(row) = r {
+                    if row.widget_name() == id {
+                        match find_named(&row, field) {
+                            Some(w) if field == "subject" => w.downcast::<gtk::Entry>().map(|e| e.set_text(&text)).unwrap_or(()),
+                            Some(w) => w.downcast::<gtk::TextView>().map(|t| t.buffer().set_text(&text)).unwrap_or(()),
+                            None => {}
+                        }
+                    }
+                    r = row.next_sibling();
+                }
+            }
+            v if v.starts_with("task-click=") => {
+                // a click on a task's button: task-click=ID:mark (or save, close, delete)
+                let Some((id, which)) = v["task-click=".len()..].split_once(':') else { return };
+                let action = if which == "mark" { "task.cycle".to_owned() } else { format!("task.{which}") };
+                let mut r = self.panel.tasks_list.first_child();
+                while let Some(row) = r {
+                    if row.widget_name() == id {
+                        let mut found = vec![];
+                        buttons_under(&row, &mut found);
+                        if let Some(b) = found.into_iter().find(|b| b.action_name().is_some_and(|a| a == action)) {
+                            if !b.is_sensitive() {
+                                eprintln!("plane shot: the {which} button of task {id} is greyed out");
+                            }
+                            b.emit_clicked();
+                        }
+                    }
+                    r = row.next_sibling();
+                }
+            }
+            v if v.starts_with("task-add=") => {
+                self.panel.tasks_add.set_text(&v["task-add=".len()..].replace('_', " "));
+                self.panel.tasks_add.emit_activate();
+            }
             v if v.starts_with("open=") => {
                 // a file or address in Preview, as if typed: panel:open=~/x.html
                 self.set_panel(true, Some(PView::Preview));
@@ -1081,7 +1289,39 @@ impl App {
     }
 }
 
-fn task_row(t: &Task, unfolded: bool) -> gtk::ListBoxRow {
+fn buttons_under(w: &gtk::Widget, out: &mut Vec<gtk::Button>) {
+    let mut c = w.first_child();
+    while let Some(ch) = c {
+        if let Some(b) = ch.downcast_ref::<gtk::Button>() {
+            out.push(b.clone());
+        }
+        buttons_under(&ch, out);
+        c = ch.next_sibling();
+    }
+}
+
+/// The widget under `w` with this name (a task row's "subject" or "desc" box).
+fn find_named(w: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
+    if w.widget_name() == name {
+        return Some(w.clone());
+    }
+    let mut c = w.first_child();
+    while let Some(ch) = c {
+        if let Some(f) = find_named(&ch, name) {
+            return Some(f);
+        }
+        c = ch.next_sibling();
+    }
+    None
+}
+
+/// What's typed into each open task's boxes and not saved yet: its name and description.
+type Drafts = Rc<RefCell<HashMap<String, (String, String)>>>;
+
+/// A task. With `drafts` (a list that can be changed), its mark is a button that moves it
+/// on (to do → in progress → done), and open, it has boxes to rename it and change its
+/// description, with Save, Delete and Close.
+fn task_row(t: &Task, unfolded: bool, drafts: Option<&Drafts>) -> gtk::ListBoxRow {
     let row = gtk::ListBoxRow::new();
     row.set_widget_name(&t.id);
     let b = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -1096,13 +1336,35 @@ fn task_row(t: &Task, unfolded: bool) -> gtk::ListBoxRow {
     set_tone(&g, tone);
     g.set_valign(gtk::Align::Start);
     g.set_tooltip_text(Some(word));
+    let mark: gtk::Widget = if drafts.is_some() {
+        let next = match t.status {
+            Status::Pending => "in progress",
+            Status::InProgress => "done",
+            Status::Completed => "to do",
+        };
+        let b = gtk::Button::new();
+        b.set_child(Some(&g));
+        b.add_css_class("flat");
+        b.add_css_class("task-mark");
+        b.set_valign(gtk::Align::Start);
+        b.set_tooltip_text(Some(&format!("{word} · click to mark it {next}")));
+        b.set_action_name(Some("task.cycle"));
+        b.set_action_target_value(Some(&t.id.to_variant()));
+        clickable(&b);
+        b.upcast()
+    } else {
+        g.upcast()
+    };
     let col = gtk::Box::new(gtk::Orientation::Vertical, 1);
     col.set_hexpand(true);
+    let editing = unfolded && drafts.is_some();
     let name = label(&t.subject, &["task-name"]);
     name.set_xalign(0.0);
     name.set_wrap(true);
     name.set_wrap_mode(pango::WrapMode::WordChar);
-    col.append(&name);
+    if !editing {
+        col.append(&name);
+    }
     let caption = match t.status {
         Status::InProgress if !t.active_form.is_empty() => t.active_form.clone(),
         _ if blocked => format!("waits for {}", t.blocked_by.iter().map(|b| format!("#{b}")).collect::<Vec<_>>().join(", ")),
@@ -1117,7 +1379,70 @@ fn task_row(t: &Task, unfolded: bool) -> gtk::ListBoxRow {
         }
         col.append(&c);
     }
-    if unfolded && !t.description.is_empty() {
+    if let (true, Some(drafts)) = (editing, drafts) {
+        let (n0, d0) = drafts.borrow().get(&t.id).cloned().unwrap_or_else(|| (t.subject.clone(), t.description.clone()));
+        let entry = gtk::Entry::new();
+        entry.set_widget_name("subject");
+        entry.set_text(&n0);
+        entry.add_css_class("task-edit-name");
+        let id = t.id.clone();
+        entry.connect_activate(move |e| {
+            let _ = e.activate_action("task.save", Some(&id.to_variant()));
+        });
+        let desc = gtk::TextView::new();
+        desc.set_widget_name("desc");
+        desc.set_wrap_mode(gtk::WrapMode::WordChar);
+        desc.add_css_class("task-edit-desc");
+        desc.buffer().set_text(&d0);
+        desc.set_accepts_tab(false);
+        let frame = gtk::Frame::new(None);
+        frame.add_css_class("task-edit-frame");
+        frame.set_child(Some(&desc));
+        let (id, d1) = (t.id.clone(), drafts.clone());
+        let desc_buf = desc.buffer();
+        entry.connect_changed(move |e| {
+            let d = desc_buf.text(&desc_buf.start_iter(), &desc_buf.end_iter(), false).to_string();
+            d1.borrow_mut().insert(id.clone(), (e.text().to_string(), d));
+        });
+        let (id, d2, e2) = (t.id.clone(), drafts.clone(), entry.clone());
+        desc.buffer().connect_changed(move |b| {
+            let d = b.text(&b.start_iter(), &b.end_iter(), false).to_string();
+            d2.borrow_mut().insert(id.clone(), (e2.text().to_string(), d));
+        });
+        // Esc closes without saving
+        let keys = gtk::EventControllerKey::new();
+        let id = t.id.clone();
+        keys.connect_key_pressed(move |c, key, _, _| {
+            if key == gdk::Key::Escape {
+                if let Some(w) = c.widget() {
+                    let _ = w.activate_action("task.close", Some(&id.to_variant()));
+                }
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        col.add_controller(keys);
+        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        buttons.add_css_class("task-edit-buttons");
+        for (text, action, class) in [("Save", "task.save", "suggested-action"), ("Close", "task.close", ""), ("Delete", "task.delete", "destructive-action")] {
+            let b = gtk::Button::with_label(text);
+            b.set_action_name(Some(action));
+            b.set_action_target_value(Some(&t.id.to_variant()));
+            if !class.is_empty() {
+                b.add_css_class(class);
+            }
+            if action == "task.delete" {
+                b.set_hexpand(true);
+                b.set_halign(gtk::Align::End);
+                b.set_tooltip_text(Some("Take the task out of the list"));
+            }
+            clickable(&b);
+            buttons.append(&b);
+        }
+        col.append(&entry);
+        col.append(&frame);
+        col.append(&buttons);
+    } else if unfolded && !t.description.is_empty() {
         let d = label(&t.description, &["task-desc"]);
         d.set_xalign(0.0);
         d.set_wrap(true);
@@ -1127,14 +1452,19 @@ fn task_row(t: &Task, unfolded: bool) -> gtk::ListBoxRow {
     }
     let id = label(&format!("#{}", t.id), &["task-id"]);
     id.set_valign(gtk::Align::Start);
-    b.append(&g);
+    b.append(&mark);
     b.append(&col);
     b.append(&id);
     row.set_child(Some(&b));
     if t.status == Status::Completed {
         row.add_css_class("done");
     }
-    if !t.description.is_empty() {
+    if editing {
+        row.set_activatable(false);
+    } else if drafts.is_some() {
+        row.set_tooltip_text(Some("Click to rename it or change its description"));
+        clickable(&row);
+    } else if !t.description.is_empty() {
         row.set_tooltip_text(Some(if unfolded { "Click to fold the description" } else { "Click for the description" }));
         clickable(&row);
     } else {

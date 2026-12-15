@@ -98,6 +98,26 @@ fn terminal_first() -> bool {
 }
 
 /// Whitespace runs as one space, for telling a sent message in the transcript.
+/// A button under the reply box that opens a menu (mode, model, effort).
+fn pill(tip: &str) -> gtk::MenuButton {
+    let b = gtk::MenuButton::new();
+    b.add_css_class("chat-pill");
+    let l = gtk::Label::new(None);
+    l.set_ellipsize(pango::EllipsizeMode::End);
+    l.set_max_width_chars(16);
+    let inner = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    inner.append(&l);
+    inner.append(&gtk::Image::from_icon_name("pan-down-symbolic"));
+    b.set_child(Some(&inner));
+    b.set_tooltip_text(Some(tip));
+    b.set_focus_on_click(false);
+    let pop = gtk::Popover::new();
+    pop.set_position(gtk::PositionType::Top);
+    pop.set_has_arrow(false);
+    b.set_popover(Some(&pop));
+    b
+}
+
 fn squash(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -154,6 +174,18 @@ pub(super) struct ChatView {
     placeholder: gtk::Label,
     send: gtk::Button,
     stop: gtk::Button,
+    mode_btn: gtk::MenuButton,
+    model_btn: gtk::MenuButton,
+    effort_btn: gtk::MenuButton,
+    /// What the session is on: its permission mode and effort as its screen last showed
+    /// them, and its model as the transcript (or the welcome banner) says.
+    mode_now: RefCell<String>,
+    /// Modes seen that Shift+Tab doesn't always offer ("Bypass permissions").
+    modes_extra: RefCell<Vec<String>>,
+    model_now: RefCell<String>,
+    effort_now: RefCell<String>,
+    /// Bumped by each mode switch: a switch under way stops when a newer one starts.
+    switching: Cell<u64>,
     // the transcript
     sid: RefCell<String>,
     chat: RefCell<Arc<Mutex<Chat>>>,
@@ -174,6 +206,11 @@ pub(super) struct ChatView {
     // the screen
     prompt: RefCell<Option<Prompt>>,
     shown_menu: Cell<Option<(u64, usize)>>,
+    /// The card's box for your own answer to a "Type something." option, while it shows.
+    own_box: RefCell<Option<OwnBox>>,
+    /// What you've typed there (the menu's sig, the option, the text): it outlives the card
+    /// being drawn again, as when Claude's cursor moves.
+    own: RefCell<Option<(u64, usize, String)>>,
     screen_due: Cell<bool>,
     ended: Cell<bool>,
     terminal: Cell<bool>,
@@ -184,6 +221,21 @@ pub(super) struct ChatView {
     /// The scroll range (height, page) when the position last moved: a move within the
     /// same range is you scrolling; one with a new range is the text laid out again.
     range: Cell<(f64, f64)>,
+}
+
+/// The mode, model and effort buttons beside the reply box, as in the desktop app.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Pill {
+    Mode,
+    Model,
+    Effort,
+}
+
+/// The answer box under a menu's options, for a "Type something." option.
+#[derive(Clone)]
+struct OwnBox {
+    row: gtk::Box,
+    entry: gtk::Entry,
 }
 
 impl ChatView {
@@ -257,8 +309,18 @@ impl ChatView {
         send.add_css_class("chat-send");
         send.set_tooltip_text(Some("Send (Enter) · Shift+Enter for a new line"));
         send.set_focusable(false);
+        let mode_btn = pill("Permission mode: what Claude may do without asking (Shift+Tab steps through them)");
+        let model_btn = pill("Model: which Claude answers");
+        let effort_btn = pill("Effort: how hard Claude thinks before it answers");
         let gap = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         gap.set_hexpand(true);
+        // the menus get a line of their own, so a narrow window can still hold the buttons:
+        // their names shorten before the chat gets wider than its column
+        let pills = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+        pills.add_css_class("chat-pills");
+        pills.append(&mode_btn);
+        pills.append(&model_btn);
+        pills.append(&effort_btn);
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         row.append(&to_term);
         row.append(&gap);
@@ -267,6 +329,7 @@ impl ChatView {
         let composer_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
         composer_box.add_css_class("composer");
         composer_box.append(&cover);
+        composer_box.append(&pills);
         composer_box.append(&row);
         for w in [&to_term, &stop, &send] {
             clickable(w);
@@ -325,6 +388,14 @@ impl ChatView {
             placeholder,
             send,
             stop,
+            mode_btn,
+            model_btn,
+            effort_btn,
+            mode_now: RefCell::default(),
+            modes_extra: RefCell::default(),
+            model_now: RefCell::default(),
+            effort_now: RefCell::default(),
+            switching: Cell::new(0),
             sid: RefCell::new(sid.to_owned()),
             chat: RefCell::new(Arc::new(Mutex::new(chat))),
             reading: Cell::new(false),
@@ -339,6 +410,8 @@ impl ChatView {
             pending: RefCell::default(),
             prompt: RefCell::new(None),
             shown_menu: Cell::new(None),
+            own_box: RefCell::new(None),
+            own: RefCell::new(None),
             screen_due: Cell::new(false),
             ended: Cell::new(false),
             terminal: Cell::new(false),
@@ -350,6 +423,7 @@ impl ChatView {
         cv.make_tags();
         cv.paint(&app.colors.borrow());
         cv.wire(&ruler, &to_term);
+        cv.show_pills();
         cv
     }
 
@@ -378,6 +452,15 @@ impl ChatView {
                 cv.send_message();
             }
         });
+        for (which, btn) in [(Pill::Mode, &self.mode_btn), (Pill::Model, &self.model_btn), (Pill::Effort, &self.effort_btn)] {
+            let Some(pop) = btn.popover() else { continue };
+            let weak = Rc::downgrade(self);
+            pop.connect_show(move |pop| {
+                if let Some(cv) = weak.upgrade() {
+                    cv.fill_pill(which, pop);
+                }
+            });
+        }
         let weak = Rc::downgrade(self);
         self.stop.connect_clicked(move |_| {
             if let Some(cv) = weak.upgrade() {
@@ -423,6 +506,10 @@ impl ChatView {
             let shift = mods.contains(gdk::ModifierType::SHIFT_MASK);
             if matches!(key, gdk::Key::Return | gdk::Key::KP_Enter) && !shift {
                 cv.send_message();
+                return glib::Propagation::Stop;
+            }
+            if key == gdk::Key::ISO_Left_Tab || (key == gdk::Key::Tab && shift) {
+                cv.next_mode();
                 return glib::Propagation::Stop;
             }
             glib::Propagation::Proceed
@@ -743,15 +830,26 @@ impl ChatView {
         }
         let in_text = self.composer.has_focus() || self.root.root().and_then(|r| r.focus()).is_some_and(|f| f.is::<gtk::Text>());
         if self.card_frame.is_visible() && !in_text {
+            let own = self.prompt.borrow().as_ref().and_then(|p| p.options.iter().position(|o| o.type_own));
             if let Some(d) = key.to_unicode().and_then(|c| c.to_digit(10)).filter(|d| (1..=9).contains(d)) {
                 let n = self.prompt.borrow().as_ref().map_or(0, |p| p.options.len());
                 if (d as usize) <= n {
-                    self.pick(d as usize - 1);
+                    if own == Some(d as usize - 1) {
+                        self.open_own(d as usize - 1, None); // your words go in its box
+                    } else {
+                        self.pick(d as usize - 1);
+                    }
                     return glib::Propagation::Stop;
                 }
             }
             if key == gdk::Key::Escape {
                 self.term.feed_child(b"\x1b");
+                return glib::Propagation::Stop;
+            }
+            // typing when the question takes your own words starts your answer
+            if let (Some(i), Some(c)) = (own, key.to_unicode().filter(|c| !c.is_control() && !c.is_ascii_digit())) {
+                let text = format!("{}{c}", self.own.borrow().as_ref().filter(|(_, j, _)| *j == i).map(|(_, _, t)| t.as_str()).unwrap_or(""));
+                self.open_own(i, Some(&text));
                 return glib::Propagation::Stop;
             }
         }
@@ -790,12 +888,13 @@ impl ChatView {
         app.off_thread(
             move || {
                 let mut c = chat.lock().unwrap_or_else(|e| e.into_inner());
-                c.refresh().map(|from| {
+                let update = c.refresh().map(|from| {
                     let (start, items) = c.since(from);
                     (c.first(), start, items)
-                })
+                });
+                (update, c.model().to_owned())
             },
-            move |_, update| {
+            move |_, (update, model)| {
                 let Some(cv) = weak.upgrade() else { return };
                 if cv.generation.get() != generation {
                     return;
@@ -803,6 +902,10 @@ impl ChatView {
                 cv.reading.set(false);
                 if let Some((first, start, items)) = update {
                     cv.apply(first, start, items);
+                }
+                if !model.is_empty() && *cv.model_now.borrow() != model {
+                    *cv.model_now.borrow_mut() = model;
+                    cv.show_pills();
                 }
             },
         );
@@ -1400,6 +1503,7 @@ impl ChatView {
         self.stop.set_visible(working.is_some());
         self.composer.set_sensitive(!ended);
         self.send.set_sensitive(!ended);
+        self.read_pills(&lines, working.is_some());
         let menu = if ended { None } else { prompt::parse(&lines) };
         self.show_menu(menu);
         if strip != (self.status_row.is_visible(), self.card_frame.is_visible()) {
@@ -1419,6 +1523,8 @@ impl ChatView {
             self.card.remove(&c);
         }
         let Some(p) = menu else {
+            *self.own_box.borrow_mut() = None;
+            *self.own.borrow_mut() = None;
             self.card_frame.set_visible(false);
             self.composer_box.set_visible(true);
             if self.root.is_mapped() && self.root.root().and_then(|r| r.focus()).is_none() {
@@ -1442,6 +1548,7 @@ impl ChatView {
         let options = gtk::Box::new(gtk::Orientation::Vertical, 4);
         options.add_css_class("ask-options");
         let answer_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        answer_row.add_css_class("ask-own");
         answer_row.set_visible(false);
         let answer = gtk::Entry::new();
         answer.set_hexpand(true);
@@ -1450,7 +1557,16 @@ impl ChatView {
         answer_send.add_css_class("chat-send");
         answer_row.append(&answer);
         answer_row.append(&answer_send);
-        let typing_for = Rc::new(Cell::new(usize::MAX));
+        *self.own_box.borrow_mut() = Some(OwnBox { row: answer_row.clone(), entry: answer.clone() });
+        let weak = Rc::downgrade(self);
+        let sig = p.sig;
+        answer.connect_changed(move |e| {
+            let Some(cv) = weak.upgrade() else { return };
+            let mut own = cv.own.borrow_mut();
+            if let Some((_, _, text)) = own.as_mut().filter(|(s, _, _)| *s == sig) {
+                *text = e.text().to_string();
+            }
+        });
         for (i, o) in p.options.iter().enumerate() {
             let b = gtk::Button::new();
             b.add_css_class("ask-option");
@@ -1474,14 +1590,11 @@ impl ChatView {
             b.set_child(Some(&row));
             clickable(&b);
             let weak = Rc::downgrade(self);
-            let (ar, entry, which) = (answer_row.clone(), answer.clone(), typing_for.clone());
             let type_own = o.type_own;
             b.connect_clicked(move |_| {
                 let Some(cv) = weak.upgrade() else { return };
                 if type_own {
-                    ar.set_visible(true);
-                    which.set(i);
-                    entry.grab_focus();
+                    cv.open_own(i, None);
                 } else {
                     cv.pick(i);
                 }
@@ -1494,8 +1607,9 @@ impl ChatView {
         let send_answer = move |entry: &gtk::Entry| {
             let Some(cv) = weak.upgrade() else { return };
             let text = entry.text().to_string();
-            if typing_for.get() != usize::MAX && !text.trim().is_empty() {
-                cv.answer(typing_for.get(), &text);
+            let which = cv.own.borrow().as_ref().filter(|(s, _, _)| *s == sig).map(|(_, i, _)| *i);
+            if let (Some(i), false) = (which, text.trim().is_empty()) {
+                cv.answer(i, &text);
             }
         };
         let f = send_answer.clone();
@@ -1521,8 +1635,19 @@ impl ChatView {
         }
         self.composer_box.set_visible(false);
         self.card_frame.set_visible(true);
-        if had_focus || self.root.root().and_then(|r| r.focus()).is_none() {
-            self.focus_card();
+        // a box you were typing in stays open with your words, even though the card was drawn
+        // again; and Claude's cursor on its "Type something." row means it's waiting for words
+        let kept = self.own.borrow().clone().filter(|(s, i, _)| *s == p.sig && p.options.get(*i).is_some_and(|o| o.type_own));
+        let at_own = p.options.get(p.selected).filter(|o| o.type_own).map(|_| p.selected);
+        if let Some((_, i, text)) = kept {
+            self.open_own(i, Some(&text));
+        } else if let Some(i) = at_own {
+            self.open_own(i, None);
+        } else {
+            *self.own.borrow_mut() = None;
+            if had_focus || self.root.root().and_then(|r| r.focus()).is_none() {
+                self.focus_card();
+            }
         }
         if self.near_bottom() {
             self.scroll_to_end();
@@ -1543,6 +1668,21 @@ impl ChatView {
             self.feed_later(60 * k, key);
         }
         self.feed_later(60 * delta.unsigned_abs() + 100, b"\r");
+    }
+
+    /// Opens the card's answer box for option `i` (a "Type something." one) and puts the
+    /// keyboard there; `text` is what to show in it.
+    fn open_own(self: &Rc<Self>, i: usize, text: Option<&str>) {
+        let Some(own) = self.own_box.borrow().clone() else { return };
+        let Some(sig) = self.prompt.borrow().as_ref().map(|p| p.sig) else { return };
+        let text = text.map(str::to_owned).unwrap_or_else(|| own.entry.text().to_string());
+        *self.own.borrow_mut() = Some((sig, i, text.clone()));
+        own.row.set_visible(true);
+        if own.entry.text() != text {
+            own.entry.set_text(&text);
+        }
+        own.entry.grab_focus();
+        own.entry.set_position(-1);
     }
 
     /// Your own words for a "Type something." option: its row becomes a text box in the
@@ -1616,6 +1756,211 @@ impl ChatView {
 }
 
 impl ChatView {
+    // ------------------------------------------------------------------ mode, model, effort
+
+    /// What the screen says the mode and effort are (and the model, while the welcome banner
+    /// shows and the transcript hasn't said).
+    fn read_pills(self: &Rc<Self>, lines: &[String], working: bool) {
+        let mut changed = false;
+        if let Some(m) = prompt::mode(lines) {
+            if !prompt::MODES.iter().any(|(n, _)| *n == m) && !self.modes_extra.borrow().contains(&m) {
+                self.modes_extra.borrow_mut().push(m.clone());
+            }
+            changed |= *self.mode_now.borrow() != m;
+            *self.mode_now.borrow_mut() = m;
+        }
+        if let Some(e) = prompt::effort(lines) {
+            changed |= *self.effort_now.borrow() != e;
+            *self.effort_now.borrow_mut() = e;
+        }
+        if self.model_now.borrow().is_empty() {
+            if let Some(m) = prompt::banner_model(lines) {
+                *self.model_now.borrow_mut() = m;
+                changed = true;
+            }
+        }
+        // a model or effort typed while Claude works would wait as a message: not then
+        let free = !working && !self.ended.get();
+        for b in [&self.model_btn, &self.effort_btn] {
+            b.set_sensitive(free);
+        }
+        self.mode_btn.set_sensitive(!self.ended.get());
+        if changed {
+            self.show_pills();
+        }
+    }
+
+    /// The session's job id, and its mode and model as its screen and transcript show them now
+    /// (empty until read).
+    pub fn live(&self) -> (&str, String, String) {
+        (&self.job, self.mode_now.borrow().clone(), self.model_now.borrow().clone())
+    }
+
+    fn show_pills(&self) {
+        fn set(b: &gtk::MenuButton, text: &str) {
+            if let Some(l) = b.child().and_then(|c| c.first_child()).and_then(|l| l.downcast::<gtk::Label>().ok()) {
+                l.set_text(text);
+            }
+        }
+        let mode = self.mode_now.borrow();
+        let glyph = if matches!(mode.as_str(), "Manual" | "Plan") { "⏸\u{FE0E}" } else { "⏵⏵" };
+        set(&self.mode_btn, &if mode.is_empty() { "Mode".to_owned() } else { format!("{glyph} {mode}") });
+        let model = self.model_now.borrow();
+        set(&self.model_btn, if model.is_empty() { "Model" } else { &model });
+        let effort = self.effort_now.borrow();
+        let name = prompt::EFFORTS.iter().find(|(k, _)| *k == effort.as_str()).map(|(_, n)| *n);
+        // just the level, to fit a narrow chat: the tooltip and the menu's title say it's the effort
+        set(&self.effort_btn, name.unwrap_or("Effort"));
+    }
+
+    /// A pill's menu, made as it opens so its tick is on what's current.
+    fn fill_pill(self: &Rc<Self>, which: Pill, pop: &gtk::Popover) {
+        pop.set_child(Some(&self.pill_list(which, Some(pop))));
+    }
+
+    fn pill_list(self: &Rc<Self>, which: Pill, pop: Option<&gtk::Popover>) -> gtk::Box {
+        let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        list.add_css_class("pill-menu");
+        let (title, rows): (&str, Vec<(String, String, String, bool)>) = match which {
+            Pill::Mode => {
+                let now = self.mode_now.borrow().clone();
+                let mut rows: Vec<_> = prompt::MODES.iter().map(|(n, d)| (n.to_string(), n.to_string(), d.to_string(), *n == now)).collect();
+                for m in self.modes_extra.borrow().iter() {
+                    rows.push((m.clone(), m.clone(), "Runs everything without asking".to_owned(), *m == now));
+                }
+                ("Permission mode · Shift+Tab", rows)
+            }
+            Pill::Model => {
+                let now = self.model_now.borrow().clone();
+                let mut rows: Vec<_> = prompt::MODELS
+                    .iter()
+                    .map(|(a, n, d)| (a.to_string(), n.to_string(), d.to_string(), *a != "default" && (now == *n || now.starts_with(&format!("{n} ")))))
+                    .collect();
+                rows.push(("more".to_owned(), "More models…".to_owned(), "Claude's own list, with older models".to_owned(), false));
+                ("Model · also your default for new sessions", rows)
+            }
+            Pill::Effort => {
+                let now = self.effort_now.borrow().clone();
+                let rows = prompt::EFFORTS.iter().map(|(k, n)| (k.to_string(), n.to_string(), String::new(), *k == now)).collect();
+                ("Effort · faster ↔ smarter", rows)
+            }
+        };
+        list.append(&label(title, &["pill-menu-title"]));
+        for (key, name, desc, current) in rows {
+            let b = gtk::Button::new();
+            b.add_css_class("flat");
+            b.add_css_class("pill-row");
+            if current {
+                b.add_css_class("current");
+            }
+            let col = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            let head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            let name_l = label(&name, &["pill-row-name"]);
+            name_l.set_hexpand(true);
+            head.append(&name_l);
+            if current {
+                head.append(&label("✓", &["pill-row-tick"]));
+            }
+            col.append(&head);
+            if !desc.is_empty() {
+                col.append(&label(&desc, &["pill-row-desc"]));
+            }
+            b.set_child(Some(&col));
+            let weak = Rc::downgrade(self);
+            let pop = pop.map(|p| p.downgrade());
+            b.connect_clicked(move |_| {
+                if let Some(p) = pop.as_ref().and_then(|p| p.upgrade()) {
+                    p.popdown();
+                }
+                if let Some(cv) = weak.upgrade() {
+                    cv.choose(which, key.clone());
+                }
+            });
+            list.append(&b);
+        }
+        list
+    }
+
+    fn choose(self: &Rc<Self>, which: Pill, key: String) {
+        if self.ended.get() {
+            if let Some(app) = self.app.upgrade() {
+                app.say("this view ended: open the session again from the list", "warn");
+            }
+            return;
+        }
+        match which {
+            Pill::Mode => self.set_mode(key),
+            Pill::Model if key == "more" => self.deliver("/model".to_owned()),
+            Pill::Model => {
+                self.deliver(format!("/model {key}"));
+                // the transcript names the exact model once Claude has switched
+                let name = prompt::MODELS.iter().find(|(a, _, _)| *a == key).map_or(key.as_str(), |(_, n, _)| n);
+                *self.model_now.borrow_mut() = name.to_owned();
+                self.show_pills();
+            }
+            Pill::Effort => {
+                self.deliver(format!("/effort {key}"));
+                *self.effort_now.borrow_mut() = key;
+                self.show_pills();
+            }
+        }
+        self.focus();
+    }
+
+    /// Shift+Tab in the reply box: the next permission mode, as in Claude.
+    fn next_mode(&self) {
+        if !self.ended.get() {
+            self.switching.set(self.switching.get() + 1);
+            self.term.feed_child(b"\x1b[Z");
+        }
+    }
+
+    /// Steps the mode with Shift+Tab, as you would in the terminal, until the footer shows
+    /// `target`; gives up when Claude doesn't offer it.
+    fn set_mode(self: &Rc<Self>, target: String) {
+        let gen = self.switching.get() + 1;
+        self.switching.set(gen);
+        let mut last = prompt::mode(&self.screen());
+        if last.as_deref() == Some(target.as_str()) {
+            return;
+        }
+        self.term.feed_child(b"\x1b[Z");
+        let presses = Cell::new(1u32);
+        let waited = Cell::new(0u32);
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local(Duration::from_millis(100), move || {
+            let Some(cv) = weak.upgrade() else { return glib::ControlFlow::Break };
+            if cv.switching.get() != gen || cv.ended.get() {
+                return glib::ControlFlow::Break;
+            }
+            let now = prompt::mode(&cv.screen());
+            if now.as_deref() == Some(target.as_str()) {
+                return glib::ControlFlow::Break;
+            }
+            let fail = |why: &str| {
+                if let Some(app) = cv.app.upgrade() {
+                    app.say(&format!("couldn't switch to {target}: {why}"), "warn");
+                }
+                glib::ControlFlow::Break
+            };
+            if now.is_some() && now != last {
+                last = now;
+                waited.set(0);
+                if presses.get() >= 7 {
+                    return fail("Claude doesn't offer it in this session");
+                }
+                cv.term.feed_child(b"\x1b[Z");
+                presses.set(presses.get() + 1);
+            } else {
+                waited.set(waited.get() + 1);
+                if waited.get() > 20 {
+                    return fail("Claude didn't answer Shift+Tab (try it in the terminal)");
+                }
+            }
+            glib::ControlFlow::Continue
+        });
+    }
+
     /// Off-screen pictures (`chat:` keys in tools/shot.sh): `term` shows the terminal,
     /// `say=TEXT` sends a message, `pick=N` picks option N, `tools` opens the last tool line.
     pub(super) fn shot(self: &Rc<Self>, cmd: &str) {
@@ -1626,6 +1971,69 @@ impl ChatView {
             self.send_message();
         } else if let Some(n) = cmd.strip_prefix("pick=").and_then(|n| n.parse::<usize>().ok()) {
             self.pick(n.saturating_sub(1));
+        } else if let Some(n) = cmd.strip_prefix("click=").and_then(|n| n.parse::<usize>().ok()) {
+            // click option N of the question card
+            let mut w = self.card.first_child();
+            while let Some(c) = w {
+                if c.has_css_class("ask-options") {
+                    let mut b = c.first_child();
+                    for _ in 1..n {
+                        b = b.and_then(|x| x.next_sibling());
+                    }
+                    if let Some(b) = b.and_then(|b| b.downcast::<gtk::Button>().ok()) {
+                        b.emit_clicked();
+                    }
+                }
+                w = c.next_sibling();
+            }
+        } else if let Some(name) = cmd.strip_prefix("key=") {
+            // a key pressed in the chat, as its key handler gets it (`key=3`, `key=h`)
+            if let Some(k) = gdk::Key::from_name(name) {
+                self.on_key(k, gdk::ModifierType::empty());
+            }
+        } else if let Some(text) = cmd.strip_prefix("type=") {
+            // typing into whatever has the keyboard
+            if let Some(e) = self.root.root().and_then(|r| r.focus()).and_then(|f| f.dynamic_cast::<gtk::Editable>().ok()) {
+                let mut at = e.position();
+                e.insert_text(&text.replace('_', " "), &mut at);
+                e.set_position(at);
+            }
+        } else if cmd == "enter" {
+            // Enter in whatever has the keyboard
+            if let Some(f) = self.root.root().and_then(|r| r.focus()) {
+                if let Some(entry) = f.ancestor(gtk::Entry::static_type()).and_then(|e| e.downcast::<gtk::Entry>().ok()) {
+                    entry.emit_activate();
+                }
+            }
+        } else if let Some(which) = cmd.strip_prefix("menu=") {
+            // the mode, model or effort menu's list, over the reply box: a picture can't show
+            // a popup under broadway
+            let which = match which {
+                "mode" => Pill::Mode,
+                "model" => Pill::Model,
+                _ => Pill::Effort,
+            };
+            let list = self.pill_list(which, None);
+            list.add_css_class("pill-menu-inline");
+            self.bottom.prepend(&list);
+        } else if let Some(rest) = cmd.strip_prefix("choose=") {
+            // what a pick in a menu does: `choose=mode:Plan`, `choose=model:sonnet`, `choose=effort:high`
+            let (which, key) = rest.split_once(':').unwrap_or(("mode", rest));
+            let which = match which {
+                "model" => Pill::Model,
+                "effort" => Pill::Effort,
+                _ => Pill::Mode,
+            };
+            self.choose(which, key.replace('_', " "));
+        } else if cmd == "shifttab" {
+            self.next_mode();
+        } else if let Some(which) = cmd.strip_prefix("btn=") {
+            // a click on the reply box's buttons: btn=send, btn=stop
+            match which {
+                "send" => self.send.emit_clicked(),
+                "stop" => self.stop.emit_clicked(),
+                _ => {}
+            }
         } else if cmd == "tools" {
             let last = self.items.borrow().iter().rposition(|i| i.kind == Kind::Tools).map(|k| k + self.first.get());
             if let Some(n) = last {
