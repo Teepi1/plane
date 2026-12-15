@@ -936,6 +936,9 @@ class Transcript:
         self.lock = threading.Lock()
         self.changed_from = None
         self.model = ""  # the model it's on: the last reply's, or a /model switch since
+        # the last message you sent while Claude worked (a queued command): the same words as
+        # a plain message right after are that message again
+        self.queued = None
 
     def refresh(self):
         """Read what's new; returns the first index that changed, or None."""
@@ -972,6 +975,23 @@ class Transcript:
         c, self.changed_from = self.changed_from, None
         return c
 
+    def _add_queued(self, rec):
+        """A message you sent while Claude was working: Claude Code writes it as a queued
+        command it took in mid-turn, not as a message of yours."""
+        a = rec.get("attachment")
+        if not isinstance(a, dict) or a.get("type") != "queued_command":
+            return
+        if a.get("commandMode") not in (None, "prompt"):
+            return  # a ! command or the like: not words to Claude
+        prompt = a.get("prompt")
+        if isinstance(prompt, list):
+            prompt = "\n".join(p.get("text", "") for p in prompt if isinstance(p, dict))
+        text = (prompt or "").strip() if isinstance(prompt, str) else ""
+        if not text or SKIP_USER.match(text):
+            return
+        self._push({"k": "you", "text": text[:20000], "ts": a.get("timestamp") or rec.get("timestamp")})
+        self.queued = text
+
     def _mark(self, idx):
         self.changed_from = idx if self.changed_from is None else min(self.changed_from, idx)
 
@@ -981,6 +1001,9 @@ class Transcript:
 
     def _add(self, rec):
         kind = rec.get("type")
+        if kind == "attachment" and not rec.get("isSidechain"):
+            self._add_queued(rec)
+            return
         if kind not in ("user", "assistant") or rec.get("isSidechain"):
             return
         model = switched_model(rec)
@@ -1012,6 +1035,9 @@ class Transcript:
                     if text.startswith("[Request interrupted"):
                         self._push({"k": "note", "text": "Interrupted"})
                         continue
+                    queued, self.queued = self.queued, None
+                    if queued == text:
+                        continue  # the message sent while Claude worked, already shown
                     self._push({"k": "you", "text": text[:20000], "ts": ts})
             return
         for c in content or []:
