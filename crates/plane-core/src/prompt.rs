@@ -183,7 +183,13 @@ pub fn parse(screen: &[String]) -> Option<Prompt> {
             }
             num_col = Some(col);
             pending.reverse();
-            opts.push(Choice { n: Some(n), label, desc: pending.join(" "), selected: mark, type_own: false });
+            // a description in a column of its own: "2.  Opus 5.5        For complex work"
+            let (label, inline) = match label.find("   ").or_else(|| label.find("✔  ").map(|at| at + '✔'.len_utf8())) {
+                Some(at) => (label[..at].trim().to_owned(), label[at..].trim().to_owned()),
+                None => (label, String::new()),
+            };
+            let desc = [inline, pending.join(" ")].into_iter().filter(|d| !d.is_empty()).collect::<Vec<_>>().join(" ");
+            opts.push(Choice { n: Some(n), label, desc, selected: mark, type_own: false });
             pending.clear();
             skipped = 0;
             if n == 1 {
@@ -193,6 +199,10 @@ pub fn parse(screen: &[String]) -> Option<Prompt> {
         } else if num_col.is_some_and(|c| indent(ln) > c + 1) && !is_hint(ln) {
             pending.push(ln.trim().to_owned());
             skipped = 0;
+        } else if opts.is_empty() && (ln.trim_start().starts_with('▸') || ln.contains("←/→")) {
+            // under the /model picker's rows: "▸ More models", "◐ Medium effort ←/→ to adjust"
+            i -= 1;
+            continue;
         } else {
             break;
         }
@@ -348,6 +358,68 @@ pub fn working(screen: &[String]) -> Option<String> {
     Some(if what.is_empty() { "Working…".to_owned() } else { what.to_owned() })
 }
 
+/// The permission modes Shift+Tab steps through, as Claude's footer names them, with what
+/// each lets Claude do. A session started with more (bypass permissions) shows those too.
+pub const MODES: [(&str, &str); 4] = [
+    ("Manual", "Asks before it edits files or runs commands"),
+    ("Accept edits", "Edits files without asking; asks before commands"),
+    ("Plan", "Reads and plans; changes nothing until you approve"),
+    ("Auto", "Runs what it judges safe and blocks risky actions"),
+];
+
+/// The models Claude's `/model` picker offers: the alias to pass, its name, and what it's for.
+pub const MODELS: [(&str, &str, &str); 5] = [
+    ("default", "Default", "The recommended model"),
+    ("opus", "Opus", "For complex work and everyday tasks"),
+    ("fable", "Fable", "For your toughest challenges"),
+    ("sonnet", "Sonnet", "Most efficient for simpler tasks"),
+    ("haiku", "Haiku", "Fastest for quick answers"),
+];
+
+/// The effort levels `/effort` takes, lowest first, and how to show each.
+pub const EFFORTS: [(&str, &str); 5] = [("low", "Low"), ("medium", "Medium"), ("high", "High"), ("xhigh", "Extra high"), ("max", "Max")];
+
+/// The bottom lines that aren't blank, last first.
+fn bottom(screen: &[String], n: usize) -> impl Iterator<Item = &str> {
+    screen.iter().rev().map(|l| l.trim()).filter(|l| !l.is_empty()).take(n)
+}
+
+/// The permission mode the footer shows ("⏵⏵ accept edits on" → "Accept edits"), or None
+/// while it shows something else (a menu, "Press Ctrl-C again to exit").
+pub fn mode(screen: &[String]) -> Option<String> {
+    bottom(screen, 4).find_map(|l| {
+        let rest = l.strip_prefix("⏵⏵").or_else(|| l.strip_prefix('⏸')).or_else(|| l.strip_prefix('⏵'))?.trim_start();
+        let end = rest.find(" on").filter(|&i| {
+            let after = &rest[i + 3..];
+            after.is_empty() || after.starts_with([' ', '(', '·', '❯'])
+        })?;
+        let name = rest[..end].trim();
+        let name = name.strip_suffix(" mode").unwrap_or(name);
+        let mut c = name.chars();
+        let first = c.next()?;
+        Some(first.to_uppercase().chain(c).collect())
+    })
+}
+
+/// The effort level shown over the input box ("● high · /effort" → "high").
+pub fn effort(screen: &[String]) -> Option<String> {
+    bottom(screen, 16).find_map(|l| {
+        let before = l.strip_suffix("· /effort")?.trim_end();
+        let word = before.rsplit(' ').next()?;
+        EFFORTS.iter().any(|(e, _)| *e == word).then(|| word.to_owned())
+    })
+}
+
+/// The model the welcome banner names ("▝▜██████▀  Opus 5.5 · Claude Max" → "Opus 5.5"), while
+/// it's still on the screen.
+pub fn banner_model(screen: &[String]) -> Option<String> {
+    screen.iter().take(8).find_map(|l| {
+        let (_, rest) = l.split_once('▀')?;
+        let name = rest.trim().split(" · ").next()?.trim();
+        (!name.is_empty() && name.chars().next()?.is_alphabetic()).then(|| name.to_owned())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -445,5 +517,37 @@ mod tests {
         assert!(input_line(&screen("idle")).is_some());
         assert_eq!(input_line(&["text".into(), "❯ hello there".into(), "".into()]), Some("hello there".into()));
         assert_eq!(input_line(&["nothing here".into()]), None);
+    }
+
+    #[test]
+    fn modes() {
+        assert_eq!(mode(&screen("mode-accept-edits")).as_deref(), Some("Accept edits"));
+        assert_eq!(mode(&screen("mode-plan")).as_deref(), Some("Plan"));
+        assert_eq!(mode(&screen("idle-footer")).as_deref(), Some("Auto"));
+        assert_eq!(mode(&screen("idle")).as_deref(), Some("Manual"));
+        assert_eq!(mode(&screen("question")), None, "a menu hides the footer");
+        let bypass = vec!["❯".to_owned(), "  ⏵⏵ bypass permissions on (shift+tab to cycle)".to_owned()];
+        assert_eq!(mode(&bypass).as_deref(), Some("Bypass permissions"));
+    }
+
+    #[test]
+    fn effort_and_model() {
+        assert_eq!(effort(&screen("effort-high")).as_deref(), Some("high"));
+        assert_eq!(effort(&screen("mode-plan")), None, "Claude shows it only for a while");
+        assert_eq!(effort(&["  ◐ medium · /effort".to_owned(), "❯".to_owned()]).as_deref(), Some("medium"));
+        assert_eq!(effort(&screen("question")), None);
+        assert_eq!(banner_model(&screen("mode-plan")).as_deref(), Some("Opus 5.5"));
+        assert_eq!(banner_model(&["❯ hi".to_owned(), "  ⏸ plan mode on".to_owned()]), None);
+    }
+
+    #[test]
+    fn model_picker() {
+        let p = parse(&screen("model-picker")).expect("a menu");
+        assert_eq!(p.options.len(), 5, "{:?}", labels(&p));
+        assert_eq!(p.options[0].label, "Default (recommended) ✔", "{:?}", labels(&p));
+        assert_eq!(p.options[3].label, "Sonnet 5.5");
+        assert_eq!(p.options[3].desc, "Most efficient for simpler tasks");
+        assert_eq!(p.selected, 0);
+        assert!(p.context.iter().any(|c| c.text == "Select model"), "{:?}", p.context);
     }
 }

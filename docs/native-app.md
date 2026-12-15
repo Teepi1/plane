@@ -165,6 +165,19 @@ Below the conversation:
   opens a box for it: click it, press its number, or just start typing. Enter or *Send
   answer* sends your words. The box keeps them if the card is drawn again.
 
+Under the reply box, three menus show what the session is on and change it, as the
+desktop app's do:
+- **Mode:** Manual, Accept edits, Plan or Auto (and Bypass permissions in a session started
+  with it). Plane presses Shift+Tab in the session until Claude's footer shows the one you
+  picked; Shift+Tab in the reply box steps to the next one, as in Claude.
+- **Model:** Default, Opus, Fable, Sonnet or Haiku, sent as `/model NAME`. As in Claude, that
+  also makes it your default for new sessions. *More models…* opens Claude's own list as a
+  card. The menu shows the model from the session's last reply or switch.
+- **Effort:** Low to Max, sent as `/effort LEVEL` (also kept as your default). Claude shows
+  the level only for a while after it changes, so the menu shows the last one seen.
+
+Model and effort wait while Claude works: typed then, they'd queue as a message.
+
 **Terminal** (or Ctrl+`) shows the session's terminal itself, and **Chat** (or Ctrl+`)
 comes back. The choice is remembered for the next session you open. Ctrl + / Ctrl − /
 Ctrl 0 size the chat's text.
@@ -270,7 +283,7 @@ picked on the left, or the tab in front.
 
 | View | Shows |
 |---|---|
-| **Tasks** | The session's task list as it works through it: done, in progress (with what it's doing now), waiting on another task, to do. Click a task for its description. |
+| **Tasks** | The session's task list as it works through it: done, in progress (with what it's doing now), waiting on another task, to do. Change it as in the desktop app: click a task's mark to move it on (to do → in progress → done → to do), click a task to rename it or change its description (Save, Close or Esc, Delete), and *Add a task…* under the list adds one. Claude sees the change the next time it reads its list. A list from the older TodoWrite tool is read-only: Claude rewrites it whole and would undo the change. |
 | **Changes** | What isn't committed in its folder, with lines added and removed. Click a file for its diff; double-click it (or **Open**) to edit it in a tab. |
 | **Preview** | A page, picture or document the session made, rendered: HTML, markdown, SVG and images, or code as text. Chips under the address offer what it edited lately and anything previewable that isn't committed; the newest is shown unless you pick one, and it reloads when the file changes. Type a path, a URL, or `:3000` for a local dev server. Links to other sites open in your browser. |
 | **Plan** | The latest plan it proposed (when it left plan mode), rendered as a page. |
@@ -332,6 +345,7 @@ terminal (see [A session's chat](#a-sessions-chat)). The sidebar's main keys:
 | `~/.config/plane/theme.css` | Colors as `@define-color` lines, watched for changes. Optional: built-in colors are used without it. The author's machine fills it from a Noctalia template. |
 | `$XDG_RUNTIME_DIR/plane-next-*` | The control socket, the editor's color scheme and the status icons, written at start. |
 | `~/.cache/plane/notes.json` | The notifications that are up, so the next start can take them back. Shared with the kitty version. |
+| `~/.claude/tasks/SESSION/` | A session's task files, when you change its tasks in the panel: under the folder's `.lock`, as Claude Code writes them. |
 
 Everything else (`~/.claude`, `~/.local/share/plane`, `~/.cache/plane`) is read the same way
 the kitty version reads it. The refresh writes what the kitty sidebar's did: the record of
@@ -346,8 +360,8 @@ in a throwaway runtime folder, so the app on your screen is never touched:
 
 | Script | Checks |
 |---|---|
-| `tools/shot.sh OUT.png [KEYS…]` | Saves a picture; keys drive it (see `shot.rs` and the `shot::arm` call in `app.rs`). `handoffs`, `source` and `plugins` switch views; `panel:tasks` (or `changes`, `preview`, `plan`, `environment`, `pop`, `off`) drives the panel, and `panel:open=PATH` previews a file (`_` for a space). In a session tab, `chat:term` switches to the terminal, `chat:say=TEXT` sends a message, `chat:pick=N` picks option N, `chat:click=N` clicks its button, `chat:key=K` presses a key in the chat (`3`, `h`), `chat:type=TEXT` types where the keyboard is, `chat:enter` presses Enter there, and `chat:tools` opens the last tool line. With WebKit, give it time: `PLANE_SHOT_AFTER=8`. The window is see-through: `BACKDROP=COLOR` or `BACKDROP=IMAGE` puts a wallpaper behind it (ImageMagick). `CHROME` names the browser. |
-| `tools/demo_home.sh DIR` | Builds a made-up home to picture: projects (each with a made-up GitHub: one behind, one ahead, one in step), sessions in every state, handoffs, plugins. Its `claude attach` shows a captured screen (one session working, one asking to edit a file) and keeps what's typed into `DIR/typed-ID`. Run the app with `HOME=DIR/home PATH=DIR/bin:$PATH`. |
+| `tools/shot.sh OUT.png [KEYS…]` | Saves a picture; keys drive it (see `shot.rs` and the `shot::arm` call in `app.rs`). `handoffs`, `source` and `plugins` switch views; `panel:tasks` (or `changes`, `preview`, `plan`, `environment`, `pop`, `off`) drives the panel, and `panel:open=PATH` previews a file (`_` for a space). In a session tab, `chat:term` switches to the terminal, `chat:say=TEXT` sends a message, `chat:pick=N` picks option N, `chat:click=N` clicks its button, `chat:key=K` presses a key in the chat (`3`, `h`), `chat:type=TEXT` types where the keyboard is, `chat:enter` presses Enter there, `chat:btn=send` (or `stop`) clicks that button, `chat:shifttab` is Shift+Tab in the reply box, `chat:menu=mode` (or `model`, `effort`) draws that menu's list over the reply box, `chat:choose=mode:Plan` (or `model:sonnet`, `effort:high`) picks from it, and `chat:tools` opens the last tool line. In the Tasks panel, `panel:task-open=ID`, `panel:task-click=ID:mark` (or `save`, `close`, `delete`), `panel:task-name=ID:TEXT`, `panel:task-desc=ID:TEXT` and `panel:task-add=TEXT` change tasks as the buttons do. Menus open as popups don't show in a picture unless a browser watches the display: `CHROME=google-chrome`. With WebKit, give it time: a page's first load took up to `PLANE_SHOT_AFTER=15` here. Keys go half a second apart, the last half a second before the picture, so after one whose effect comes later (an own answer's Enter) add a few that do nothing, such as `chat:wait`. The window is see-through: `BACKDROP=COLOR` or `BACKDROP=IMAGE` puts a wallpaper behind it (ImageMagick). `CHROME` names the browser. |
+| `tools/demo_home.sh DIR` | Builds a made-up home to picture: projects (each with a made-up GitHub: one behind, one ahead, one in step), sessions in every state, handoffs, plugins. Its `claude attach` shows a captured screen (one session working, one asking to edit a file), steps the footer's mode on Shift+Tab as Claude does, keeps what's typed into `DIR/typed-ID`, and `claude stop ID` ends that session so it moves to Paused. Run the app with `HOME=DIR/home PATH=DIR/bin:$PATH`. |
 | `tools/editor_check.sh DIR` | Outside edits, conflicts, refused saves. |
 | `tools/files_ops_check.sh DIR` | New, rename, trash, the live tree, find a file. |
 | `tools/click_check.sh DIR` | A real mouse click on a path in a session tab (headless Chrome). |

@@ -92,6 +92,8 @@ pub struct Chat {
     /// tool_use id -> (item number, index in its tools; None for a plan)
     by_tool: HashMap<String, (usize, Option<usize>)>,
     changed_from: Option<usize>,
+    /// The model it's on: the last reply's, or the last `/model` switch since.
+    model: String,
 }
 
 impl Chat {
@@ -109,6 +111,7 @@ impl Chat {
             dropped: 0,
             by_tool: HashMap::new(),
             changed_from: None,
+            model: String::new(),
         }
     }
 
@@ -170,6 +173,11 @@ impl Chat {
         (start, self.items[(start - self.dropped).min(self.items.len())..].to_vec())
     }
 
+    /// The model the session is on, as Claude names it ("Opus 5.5"); empty until it shows.
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
     }
@@ -181,6 +189,7 @@ impl Chat {
         self.dropped += self.items.len();
         self.items.clear();
         self.by_tool.clear();
+        self.model.clear();
         self.mark(self.dropped);
     }
 
@@ -211,7 +220,13 @@ impl Chat {
     fn add(&mut self, rec: &Value) {
         let kind = rec.get("type").and_then(Value::as_str).unwrap_or("");
         let flag = |k: &str| rec.get(k).and_then(Value::as_bool).unwrap_or(false);
-        if !matches!(kind, "user" | "assistant") || flag("isSidechain") || flag("isMeta") {
+        if !matches!(kind, "user" | "assistant") || flag("isSidechain") {
+            return;
+        }
+        if let Some(m) = switched_model(rec) {
+            self.model = m;
+        }
+        if flag("isMeta") {
             return;
         }
         let ts = rec.get("timestamp").and_then(Value::as_str).unwrap_or("").to_owned();
@@ -297,6 +312,41 @@ impl Chat {
             }
         }
     }
+}
+
+/// "claude-opus-5-5" → "Opus 5.5", "claude-haiku-4-5-20251001" → "Haiku 4.5".
+pub fn model_name(id: &str) -> Option<String> {
+    let id = id.split('[').next()?.trim();
+    let rest = id.strip_prefix("claude-")?;
+    let parts: Vec<&str> = rest.split('-').filter(|p| !(p.len() == 8 && p.bytes().all(|b| b.is_ascii_digit()))).collect();
+    let family = parts.iter().find(|p| p.chars().next().is_some_and(char::is_alphabetic))?;
+    let version: Vec<&str> = parts.iter().filter(|p| p.bytes().all(|b| b.is_ascii_digit())).copied().collect();
+    let mut name: String = family.chars().take(1).flat_map(char::to_uppercase).chain(family.chars().skip(1)).collect();
+    if !version.is_empty() {
+        name = format!("{name} {}", version.join("."));
+    }
+    Some(name)
+}
+
+/// The model a transcript line moves the session to: a reply's, or `/model`'s answer
+/// ("Set model to `Sonnet 5.5` for this session only").
+fn switched_model(rec: &Value) -> Option<String> {
+    let msg = rec.get("message")?;
+    if rec.get("type").and_then(Value::as_str) == Some("assistant") {
+        return msg.get("model").and_then(Value::as_str).and_then(model_name);
+    }
+    let text = match msg.get("content")? {
+        Value::String(s) => s.as_str(),
+        Value::Array(a) => a.iter().find_map(|p| p.get("text").and_then(Value::as_str))?,
+        _ => return None,
+    };
+    let rest = text.trim_start().strip_prefix("<local-command-stdout>")?.strip_prefix("Set model to ")?;
+    let name = match rest.strip_prefix('`') {
+        Some(r) => r.split('`').next()?,
+        None => rest.split(" and ").next()?.split(" for ").next()?,
+    };
+    let name = name.trim().trim_end_matches(" (default)").trim();
+    (!name.is_empty()).then(|| name.to_owned())
 }
 
 /// What Claude Code adds to your side of the conversation that you didn't type.
@@ -524,5 +574,27 @@ mod tests {
         assert_eq!(tool_label("AskUserQuestion", &v, "", ""), "Asked: Tea? / Milk?");
         assert_eq!(tool_label("mcp__github__create_issue", &json!({}), "", ""), "create issue");
         assert_eq!(tool_label("Write", &json!({"file_path": "/home/you/notes.md"}), "/elsewhere", "/home/you"), "Wrote ~/notes.md");
+    }
+
+    #[test]
+    fn follows_the_model() {
+        assert_eq!(model_name("claude-opus-5-5").as_deref(), Some("Opus 5.5"));
+        assert_eq!(model_name("claude-haiku-4-5-20251001").as_deref(), Some("Haiku 4.5"));
+        assert_eq!(model_name("claude-sonnet-4-5[1m]").as_deref(), Some("Sonnet 4.5"));
+        assert_eq!(model_name("<synthetic>"), None);
+        let (dir, _, mut f) = setup("model");
+        let mut c = Chat::new(&dir, "s1", "/home/you/code/x", Path::new("/home/you"));
+        line(&mut f, json!({"type": "assistant", "message": {"model": "claude-opus-5-5", "content": [{"type": "text", "text": "hi"}]}}));
+        c.refresh();
+        assert_eq!(c.model(), "Opus 5.5");
+        line(&mut f, json!({"type": "user", "message": {"role": "user", "content": "<local-command-stdout>Set model to `Sonnet 5.5` for this session only</local-command-stdout>"}}));
+        c.refresh();
+        assert_eq!(c.model(), "Sonnet 5.5");
+        line(&mut f, json!({"type": "user", "isMeta": true, "message": {"content": "<local-command-stdout>Set model to `Opus 5.5 (default)` and saved as your default for new sessions</local-command-stdout>"}}));
+        line(&mut f, json!({"type": "assistant", "isSidechain": true, "message": {"model": "claude-haiku-5-5", "content": []}}));
+        c.refresh();
+        assert_eq!(c.model(), "Opus 5.5", "an agent's model isn't the session's");
+        assert!(c.items().iter().all(|i| !i.text.contains("local-command")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

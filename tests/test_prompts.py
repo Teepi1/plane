@@ -132,6 +132,37 @@ def test_answer_types_into_the_menu():
         planeweb.time.sleep = real
     assert sent == [b"\x1b[200~tea\x1b[201~", b"\r"], sent
 
+def test_mode_and_effort_from_the_footer():
+    assert planeweb.screen_mode(screen("mode-accept-edits")) == "Accept edits"
+    assert planeweb.screen_mode(screen("mode-plan")) == "Plan"
+    assert planeweb.screen_mode(screen("idle-footer")) == "Auto"
+    assert planeweb.screen_mode(screen("idle")) == "Manual"
+    assert planeweb.screen_mode(screen("question")) is None, "a menu hides the footer"
+    assert planeweb.screen_mode(["❯", "  ⏵⏵ bypass permissions on (shift+tab to cycle)"]) == "Bypass permissions"
+    assert planeweb.screen_effort(screen("effort-high")) == "high"
+    assert planeweb.screen_effort(screen("mode-plan")) is None
+    assert planeweb.working_line(screen("idle")) is None
+
+
+def test_model_from_the_transcript():
+    assert planeweb.model_name("claude-opus-5-5") == "Opus 5.5"
+    assert planeweb.model_name("claude-haiku-4-5-20251001") == "Haiku 4.5"
+    assert planeweb.model_name("<synthetic>") is None
+    said = lambda t: {"type": "user", "message": {"content": t}}
+    assert planeweb.switched_model(said("<local-command-stdout>Set model to `Sonnet 5.5` for this session only</local-command-stdout>")) == "Sonnet 5.5"
+    assert planeweb.switched_model(said("<local-command-stdout>Set model to `Opus 5.5 (default)` and saved as your default for new sessions</local-command-stdout>")) == "Opus 5.5"
+    assert planeweb.switched_model({"type": "assistant", "message": {"model": "claude-fable-5-2"}}) == "Fable 5.2"
+    assert planeweb.switched_model(said("hello")) is None
+
+
+def test_model_picker():
+    p = planeweb.parse_prompt(screen("model-picker"))
+    assert p
+    assert labels(p) == ["Default (recommended) ✔", "Opus 5.5", "Fable 5.2", "Sonnet 5.5", "Haiku 5.5"], labels(p)
+    assert p["options"][3]["desc"] == "Most efficient for simpler tasks"
+    assert p["selected"] == 0
+
+
 if __name__ == "__main__":
     fails = 0
     for name, fn in list(globals().items()):

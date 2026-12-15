@@ -129,6 +129,20 @@ list.panel-list row:selected { background: alpha(@plane_accent, 0.16); color: @p
 .task-desc { font-size: 0.9em; color: @plane_dim; margin-top: 4px; }
 .task-id { font-size: 0.8em; color: @plane_dim; }
 list.panel-list row.done .task-name { color: @plane_dim; text-decoration-line: line-through; }
+button.task-mark { padding: 0 2px; min-height: 0; min-width: 0; margin-top: -1px; }
+button.task-mark:hover { background: alpha(@plane_fg, 0.1); }
+entry.task-add, entry.task-edit-name { background: @term_0; color: @plane_fg; border: 1px solid @plane_outline; min-height: 28px; }
+entry.task-add:focus-within, entry.task-edit-name:focus-within, frame.task-edit-frame:focus-within { border-color: @plane_accent; }
+entry.task-add { margin-top: 6px; }
+entry.task-edit-name { margin: 2px 0; }
+frame.task-edit-frame { border: 1px solid @plane_outline; border-radius: 6px; margin: 2px 0; background: @term_0; }
+textview.task-edit-desc, textview.task-edit-desc > text { padding: 4px; min-height: 52px; background: transparent; color: @plane_fg; font-size: 0.92em; }
+.task-edit-buttons { margin-top: 4px; }
+.task-edit-buttons button { padding: 2px 10px; min-height: 0; background: transparent; color: @plane_fg; border: 1px solid @plane_outline; }
+.task-edit-buttons button:hover { background: alpha(@plane_fg, 0.08); }
+.task-edit-buttons button.suggested-action { background: @plane_primary; color: @plane_on_primary; border-color: @plane_primary; font-weight: bold; }
+.task-edit-buttons button.destructive-action { color: @plane_bad; border-color: alpha(@plane_bad, 0.6); }
+.task-edit-buttons button:disabled { opacity: 0.5; }
 .change-word { font-family: monospace; font-weight: bold; min-width: 12px; }
 .change-file { font-weight: bold; }
 .change-dir { color: @plane_dim; font-size: 0.85em; }
@@ -224,6 +238,18 @@ textview.composer-text, textview.composer-text text { background: transparent; c
 .chat-bottom button.chat-send:disabled { background: alpha(@plane_dim, 0.2); color: @plane_dim; border-color: transparent; }
 .chat-bottom button.chat-stop { background: transparent; color: @plane_bad; border: 1px solid alpha(@plane_bad, 0.6); }
 .chat-bottom button.chat-stop:hover { background: alpha(@plane_bad, 0.12); }
+.chat-bottom menubutton.chat-pill > button { background: transparent; color: @plane_dim; border: 1px solid transparent; padding: 2px 8px; min-height: 0; }
+.chat-bottom menubutton.chat-pill > button:hover, .chat-bottom menubutton.chat-pill > button:checked { color: @plane_fg; background: mix(@term_0, @plane_fg, 0.08); border-color: @plane_outline; }
+.chat-bottom menubutton.chat-pill > button:disabled { color: alpha(@plane_dim, 0.5); }
+.chat-bottom .chat-pills { margin-left: -6px; }
+.pill-menu { padding: 4px; min-width: 260px; }
+.pill-menu-inline { background: @plane_bg; border: 1px solid @plane_outline; border-radius: 8px; }
+.pill-menu-title { color: @plane_dim; font-size: 0.85em; padding: 2px 8px 4px 8px; }
+.pill-menu button.pill-row { padding: 6px 8px; border-radius: 6px; }
+.pill-menu button.pill-row.current { background: alpha(@plane_primary, 0.14); }
+.pill-row-name { color: @plane_fg; }
+.pill-row-desc { color: @plane_dim; font-size: 0.85em; }
+.pill-row-tick { color: @plane_primary; font-weight: bold; }
 .ask-card { background: mix(@term_0, @plane_warn, 0.05); border: 1px solid alpha(@plane_warn, 0.55); border-radius: 12px; }
 .ask-body { padding: 10px 12px 8px 12px; }
 .ask-title { color: @plane_warn; font-weight: bold; font-size: 0.85em; letter-spacing: 1px; }

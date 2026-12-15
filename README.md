@@ -247,7 +247,9 @@ sidebar, with sessions waiting on you at the top. It can start sessions and hand
 pause, close, resume and put back in queue. Each session opens as a chat. When Claude
 asks something on its screen (a permission, a worktree, a plan to approve, a question,
 whether to trust a folder), the options turn into buttons. **Terminal** shows the real
-`claude attach` for anything else. With notifications on, the phone buzzes when a session
+`claude attach` for anything else. Under the message box, **Mode**, **Model** and **Effort**
+pickers switch the session as Shift+Tab, `/model` and `/effort` would (model and effort wait
+until Claude is done). With notifications on, the phone buzzes when a session
 needs you or it's your turn. It stays quiet while the app is open on the phone, or while
 you're using Plane on the computer: Plane focused, screen unlocked, and input in the last
 couple of minutes. For that last part, have your idle daemon create
