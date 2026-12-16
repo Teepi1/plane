@@ -30,6 +30,7 @@ use plane_core::folders::{self, Node};
 
 mod chat;
 mod groups;
+mod hints;
 mod nav;
 mod panel;
 mod plugins;
@@ -240,6 +241,11 @@ pub struct App {
     store: Store,
     sidebar: gtk::Box,
     keys_btn: gtk::Button,
+    /// The keys that work where the keyboard is, and what it was last made from.
+    hints: gtk::Label,
+    hints_shown: RefCell<Option<(Vec<hints::Hint>, i32)>>,
+    /// The rows of the sessions waiting for you, in the order `a` takes them.
+    waiting: RefCell<Vec<String>>,
     /// + New session, the views (Sessions, Handoffs, Plugins) and Files.
     nav: nav::Nav,
     /// The right panel: Tasks, Changes, Environment.
@@ -638,15 +644,11 @@ impl App {
         fscroll.set_kinetic_scrolling(false);
         fscroll.set_child(Some(&fp_view));
         fscroll.set_vexpand(true);
-        let fp_hint = label("", &["hints"]);
-        fp_hint.set_markup("<b>/</b> find   <b>n</b> new file   <b>F2</b> rename   <b>?</b> keys");
-        fp_hint.set_ellipsize(pango::EllipsizeMode::End);
         fpage.append(&fp_folder);
         fpage.append(&fp_where);
         fpage.append(&fp_search);
         fpage.append(&fp_tools);
         fpage.append(&fscroll);
-        fpage.append(&fp_hint);
         stack.add_named(&fpage, Some("files"));
         sidebar.append(&stack);
 
@@ -673,6 +675,9 @@ impl App {
         confirm_bar.append(&buttons);
         confirm_bar.set_visible(false);
         sidebar.append(&confirm_bar);
+        // the keys that work where you are (hints.rs)
+        let hints = hints::build();
+        sidebar.append(&hints);
         // at the bottom, where Claude shows your account: how much of your plan's limits is used
         let foot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         foot.add_css_class("sidebar-foot");
@@ -763,6 +768,9 @@ impl App {
             store: Store::start(Env::from_env()),
             sidebar,
             keys_btn,
+            hints,
+            hints_shown: RefCell::new(None),
+            waiting: RefCell::default(),
             nav,
             panel,
             view: Cell::new(View::Sessions),
@@ -949,6 +957,14 @@ impl App {
                 if let (Ok(w), Ok(h)) = (w.parse(), h.parse()) {
                     app.window.set_default_size(w, h);
                 }
+            } else if let Some(w) = name.strip_prefix("side:").and_then(|w| w.parse().ok()) {
+                // the sidebar another width, as dragging its edge does
+                if let Some(p) = app.sidebar.parent().and_downcast::<gtk::Paned>() {
+                    p.set_position(w);
+                }
+            } else if name == "ns:enter" {
+                // Enter in a new session's box
+                app.ns_entry.emit_activate();
             } else if let Some(cmd) = name.strip_prefix("chat:") {
                 if let Some(c) = app.current_tab().and_then(|t| t.chat.borrow().clone()) {
                     c.shot(cmd);
@@ -1003,7 +1019,7 @@ impl App {
                         text.push_str(&format!("{k}\t{p}\t{n}\n"));
                     }
                 }
-                text.push_str(&format!("message\t{}\n", app.message.text()));
+                text.push_str(&format!("message\t{}\nhints\t{}\n", app.message.text(), app.hints_text()));
                 for t in app.tabs.borrow().iter() {
                     let line = t.editor.borrow().as_ref().map(|e| {
                         let b = e.view.buffer();
@@ -1055,8 +1071,14 @@ impl App {
                     }
                     i += 1;
                 }
-                text.push_str(&format!("message\t{}\n", app.message.text()));
+                text.push_str(&format!("message\t{}\nhints\t{}\n", app.message.text(), app.hints_text()));
                 let _ = std::fs::write(out, text);
+            } else if let Some(out) = name.strip_prefix("hints:") {
+                // the keys line as it reads now, added to OUTFILE
+                use std::io::Write;
+                if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(out) {
+                    let _ = writeln!(f, "{}", app.hints_text());
+                }
             } else if let Some(sec) = name.strip_prefix("toggle:") {
                 if let Some(s) = Section::ALL.into_iter().find(|s| s.key().eq_ignore_ascii_case(sec)) {
                     app.toggle_section(s);
@@ -1418,6 +1440,7 @@ impl App {
             *self.flash.borrow_mut() = None;
             self.show_message();
         }
+        self.show_hints();
     }
 
     /// A command from `plane open` / `plane focus` (Super+arrows), or `plane-next` itself.
@@ -1885,6 +1908,7 @@ impl App {
         let frozen = self.holding() && !own;
         self.held.set(frozen);
         let items = self.build_items(frozen);
+        *self.waiting.borrow_mut() = self.waiting_rows().into_iter().map(|w| w.1).collect();
         self.opened.borrow_mut().take();
         let selected = self.selected_key();
         let sel_index = self.list.selected_row().map(|r| r.index()).unwrap_or(0);
@@ -2110,11 +2134,8 @@ impl App {
         }
     }
 
-    /// `a`: select the next session waiting for you (after the selected one, round to the
-    /// first): those that need you, then those where it's your turn. A folded project
-    /// opens on the way to one inside it.
-    fn select_next_waiting(self: &Rc<Self>) {
-        self.cancel_confirm();
+    /// The sessions waiting for you, the most urgent first: (urgency, row, its project's heading).
+    fn waiting_rows(&self) -> Vec<(usize, String, String)> {
         // in the order the list has them, folded or not
         let (_, mine, standby, _, _, _) = self.snap_lists();
         let mut waiting: Vec<(usize, String, String)> = vec![];
@@ -2128,6 +2149,15 @@ impl App {
             }
         }
         waiting.sort_by_key(|w| w.0);
+        waiting
+    }
+
+    /// `a`: select the next session waiting for you (after the selected one, round to the
+    /// first): those that need you, then those where it's your turn. A folded project
+    /// opens on the way to one inside it.
+    fn select_next_waiting(self: &Rc<Self>) {
+        self.cancel_confirm();
+        let waiting = self.waiting_rows();
         if waiting.is_empty() {
             self.say("no session is waiting for you", "info");
             return;

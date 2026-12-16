@@ -15,6 +15,12 @@ pub fn available() -> bool {
     hypr(&["version"]).is_some()
 }
 
+/// This app runs inside Hyprland, as far as its environment says. Starts nothing, so it's
+/// fine to ask often.
+pub fn running() -> bool {
+    std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some_and(|v| !v.is_empty())
+}
+
 /// Hyprland 0.56+ takes Lua dispatches; older versions take the classic form.
 fn dispatch(lua: &str, classic: &[&str]) {
     let Some((ok, out)) = hypr(&["dispatch", lua]) else { return };

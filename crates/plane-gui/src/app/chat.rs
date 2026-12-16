@@ -398,6 +398,20 @@ fn looks_like_path(s: &str) -> bool {
     }
 }
 
+/// What the keyboard does in a session's tab (hints.rs).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Keys {
+    /// In the reply box.
+    Reply,
+    /// On Claude's question, with this many answers.
+    Question(usize),
+    /// Typing an answer of your own.
+    Answer,
+    /// On the conversation.
+    Read,
+    Terminal,
+}
+
 pub(super) struct ChatView {
     /// The chat, over the terminal.
     pub(super) root: gtk::Box,
@@ -1222,6 +1236,20 @@ impl ChatView {
 
     pub(super) fn is_terminal(&self) -> bool {
         self.terminal.get()
+    }
+
+    /// Which keys work here now, for the sidebar's keys line.
+    pub(super) fn keys_state(&self) -> Keys {
+        if self.terminal.get() {
+            return Keys::Terminal;
+        }
+        let in_text = self.root.root().and_then(|r| r.focus()).is_some_and(|f| f.is::<gtk::Text>());
+        match () {
+            _ if self.card_frame.is_visible() && in_text => Keys::Answer,
+            _ if self.card_frame.is_visible() => Keys::Question(self.prompt.borrow().as_ref().map_or(0, |p| p.options.len())),
+            _ if self.composer.has_focus() => Keys::Reply,
+            _ => Keys::Read,
+        }
     }
 
     /// Keyboard focus where you'd type next.
