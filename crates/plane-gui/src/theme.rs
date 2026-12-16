@@ -55,7 +55,6 @@ window.plane { background: transparent; }
 .bad { color: @plane_bad; }
 .accent { color: @plane_accent; }
 .strong { font-weight: bold; }
-.head { padding: 8px 10px 4px 12px; min-height: 26px; }
 .usage-row { padding: 1px 12px; }
 .usage-row .label { font-weight: bold; min-width: 22px; }
 progressbar.usage, progressbar.usage.horizontal > trough, progressbar.usage.horizontal > trough > progress { min-width: 30px; }
@@ -84,14 +83,11 @@ list.sessions row.head-row.warn .title, list.sessions row.head-row.warn .chevron
 list.sessions row.head-row .count, list.sessions row.tree-node .count { font-size: 0.85em; font-weight: normal; color: @plane_dim; background: none; padding: 0; }
 list.sessions row.tree-project { margin-top: 6px; }
 list.sessions row .also { color: @plane_dim; font-size: 0.85em; }
-/* the top row's counts, as small chips; the keys button */
-button.count-btn { padding: 1px 9px; min-height: 22px; border-radius: 11px; font-size: 0.85em; background: transparent; border: 1px solid transparent; box-shadow: none; }
-button.count-btn.needs { background: alpha(@plane_warn, 0.18); color: @plane_warn; }
-button.count-btn.turn { background: alpha(@plane_accent, 0.14); color: @plane_accent; }
+/* the keys button, at the end of the bottom line */
 button.keys-btn { min-width: 26px; min-height: 26px; padding: 0; border-radius: 13px; background: transparent; border: none; box-shadow: none; color: @plane_dim; font-weight: bold; }
 button.keys-btn:hover { background: alpha(@plane_fg, 0.08); color: @plane_fg; }
 /* the nav, as Claude's: an icon and a word, a tint on the one you're in */
-.nav { padding: 2px 6px 4px 6px; }
+.nav { padding: 8px 6px 4px 6px; }
 .nav button { min-height: 32px; padding: 0 10px; border-radius: 8px; background: transparent; border: none; box-shadow: none; color: @plane_fg; font-size: 1.04em; }
 .nav button:hover { background: alpha(@plane_fg, 0.06); }
 .nav button:checked { background: alpha(@plane_fg, 0.11); }
@@ -185,11 +181,11 @@ button.preview-chip.on { background: alpha(@plane_accent, 0.2); border-color: @p
 .sidebar button:hover, .files-page button:hover, .file button:hover, .file-message button:hover, .empty button:hover, notebook > header tabs > tab:hover, popover.files-pop button:hover, popover.name-pop button:hover {
   outline-color: @plane_accent; box-shadow: 0 3px 8px alpha(black, 0.45); transform: translateY(-1px);
 }
-.sidebar button:hover:not(.count-btn):not(:checked), .files-page button:hover, notebook > header tabs > tab:hover:not(:checked) { background-color: mix(@term_0, @plane_fg, 0.1); }
+.sidebar button:hover:not(:checked), .files-page button:hover, notebook > header tabs > tab:hover:not(:checked) { background-color: mix(@term_0, @plane_fg, 0.1); }
 .sidebar button:active, .files-page button:active, .file button:active, .file-message button:active, .empty button:active, notebook > header tabs > tab:active, popover.files-pop button:active, popover.name-pop button:active {
   transform: scale(0.97); box-shadow: none; background-color: mix(@term_0, black, 0.3);
 }
-.nav button:hover, .sidebar button.count-btn:hover, .sidebar button.keys-btn:hover { transform: none; box-shadow: none; outline-color: transparent; }
+.nav button:hover, .sidebar button.keys-btn:hover { transform: none; box-shadow: none; outline-color: transparent; }
 list.sessions row, .files-page listview > row {
   transition: background-color 120ms ease-out, box-shadow 120ms ease-out, outline-color 120ms ease-out;
   outline: 1px solid transparent; outline-offset: -1px;
@@ -203,7 +199,7 @@ tooltip.background, popover.row-details > contents { background: @plane_bg_alt; 
 popover.row-details > arrow { background: @plane_bg_alt; border: 1px solid alpha(@plane_fg, 0.14); }
 .details { padding: 4px 6px; }
 .details .name { font-weight: bold; }
-.sidebar-foot { padding: 6px 0 8px 0; border-top: 1px solid alpha(@plane_fg, 0.06); margin-top: 4px; }
+.sidebar-foot { padding: 6px 8px 6px 0; border-top: 1px solid alpha(@plane_fg, 0.06); margin-top: 4px; }
 .message { padding: 2px 12px; min-height: 22px; }
 .confirm { padding: 4px 12px; }
 .confirm .question { color: @plane_warn; font-weight: bold; }

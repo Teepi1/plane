@@ -95,8 +95,7 @@ right, as in the Claude desktop app.
 - **Title bar:** over the tabs, the open tab's name and **⋯**, a menu with your other open
   tabs, *Show the terminal* (or the chat), *Show its files*, *Pause the session* and
   *Close this tab*. The button on its right shows and folds the panel.
-- **Sidebar top:** the counts ("1 needs you", "2 your turn") and **?**, which lists the keys.
-- **Sidebar bottom:** your plan's usage (5-hour and weekly).
+- **Sidebar bottom:** your plan's usage (5-hour and weekly) and **?**, which lists the keys.
 
 The top of the sidebar is a nav, laid out like the Claude desktop app's:
 
@@ -118,10 +117,15 @@ The **Sessions** view lists your running sessions, with sections for the rest: C
 crash above them, Paused and In other windows below.
 - **Running sessions** always show, grouped by project as Claude's sidebar does. A project is
   the git repository a session works in. A session in a worktree is listed under the
-  repository it came from. A folder outside any repository is its own project. The
-  project used most recently is first.
+  repository it came from. A folder outside any repository is its own project.
+- **Order:** what needs you comes first, then your turn, then the rest: projects by their
+  most urgent session, then sessions inside each. Equal ones go by most recently used.
+  `a` selects the next session waiting for you, opening its project if it's folded.
+- **Rows don't move under the pointer.** While it's over the list, every row keeps its
+  place and only the icons change; the list sorts itself when the pointer leaves. With the
+  keyboard, it waits until 10 seconds after your last key.
 - **Projects:** click a project (or press ← / →) to fold it; folded projects are
-  remembered. `n` on a project, or right-click › *New session here…*, starts a session in
+  remembered. A folded one shows the icon of the most urgent session waiting inside. `n` on a project, or right-click › *New session here…*, starts a session in
   it, skipping the folder question.
 - **Paused** and **In other windows** name each session's project at the end of its row.
 - **Headings:** the other sections each have a heading row with its count. Click it (or press ← / →)
@@ -141,8 +145,7 @@ crash above them, Paused and In other windows below.
 
 Rest the pointer on any row for what it is: its state in words, its folder and branch, what
 it needs from you, or a handoff's prompt. With the keyboard, `i` shows the same for the
-selected row and ↑ ↓ take it along. The counts at the top ("1 needs you", "2 your turn") are buttons: each click selects the next
-session in that state, opening its project if it's folded.
+selected row and ↑ ↓ take it along.
 
 To act on a row:
 - Click a session to open it in a tab, or double-click a handoff to start it.

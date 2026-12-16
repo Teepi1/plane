@@ -1,6 +1,6 @@
 //! Running sessions grouped by project, as Claude's sidebar groups them: each git repository
-//! (a worktree under the repository it came from, any other folder as itself), the project
-//! used most recently first, each one folding like a section.
+//! (a worktree under the repository it came from, any other folder as itself), what needs
+//! you first, then what was used most recently, each one folding like a section.
 
 use std::path::Path;
 
@@ -10,6 +10,26 @@ use plane_core::{or, pget, py_str};
 use serde_json::{json, Value};
 
 use super::{also_in, sval, App, Item, Kind, Section};
+
+/// Where a session's state puts it in the list: what needs you, your turn, the rest.
+pub(super) fn urgency(state: &str) -> usize {
+    match state {
+        "needs you" => 0,
+        "your turn" => 1,
+        _ => REST,
+    }
+}
+/// The `urgency` of a session that isn't waiting for you.
+pub(super) const REST: usize = 2;
+
+/// Sorts each group by `rank`, then the groups by their first member's. Equal ones keep
+/// the order they came in (most recently used first).
+fn by_urgency<T>(groups: &mut [(String, Vec<T>)], rank: impl Fn(&T) -> usize) {
+    for (_, members) in groups.iter_mut() {
+        members.sort_by_key(&rank);
+    }
+    groups.sort_by_key(|(_, members)| members.first().map_or(REST, &rank));
+}
 
 impl App {
     /// The project a folder is in (remembered: finding it reads the disk).
@@ -47,8 +67,8 @@ impl App {
         }
     }
 
-    /// Running sessions, then standby ones, grouped by project. Projects keep the order
-    /// their first session has (most recently used first); sessions keep theirs inside.
+    /// Running sessions, then standby ones, grouped by project: the most urgent first,
+    /// among the projects and inside each, then the most recently used.
     pub(super) fn by_project(&self, mine: Vec<Value>, standby: Vec<Value>) -> Vec<(String, Vec<(Kind, Value)>)> {
         let mut groups: Vec<(String, Vec<(Kind, Value)>)> = vec![];
         let members = mine.into_iter().map(|s| (Kind::Session, s)).chain(standby.into_iter().map(|r| (Kind::Lost, r)));
@@ -59,6 +79,7 @@ impl App {
                 None => groups.push((root, vec![(kind, o)])),
             }
         }
+        by_urgency(&mut groups, |(kind, o)| urgency(Self::member_state(*kind, o)));
         groups
     }
 
@@ -117,5 +138,30 @@ impl App {
             }
             _ => String::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sorted(groups: &[(&str, &[&'static str])]) -> Vec<(String, Vec<&'static str>)> {
+        let mut g: Vec<(String, Vec<&'static str>)> = groups.iter().map(|(r, m)| (r.to_string(), m.to_vec())).collect();
+        by_urgency(&mut g, |s| urgency(s));
+        g
+    }
+
+    #[test]
+    fn projects_go_by_their_most_urgent_session() {
+        let g = sorted(&[("busy", &["working"]), ("turn", &["working", "your turn"]), ("needs", &["working", "your turn", "needs you"])]);
+        assert_eq!(g[0], ("needs".into(), vec!["needs you", "your turn", "working"]));
+        assert_eq!(g[1], ("turn".into(), vec!["your turn", "working"]));
+        assert_eq!(g[2].0, "busy");
+    }
+
+    #[test]
+    fn equals_keep_the_most_recently_used_first() {
+        let g = sorted(&[("a", &["failed"]), ("b", &["needs you"]), ("c", &["working"]), ("d", &["needs you"])]);
+        assert_eq!(g.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), ["b", "d", "a", "c"]);
     }
 }
