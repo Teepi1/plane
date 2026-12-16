@@ -962,6 +962,9 @@ impl App {
                 if let Some(p) = app.sidebar.parent().and_downcast::<gtk::Paned>() {
                     p.set_position(w);
                 }
+            } else if name == "ns:enter" {
+                // Enter in a new session's box
+                app.ns_entry.emit_activate();
             } else if let Some(cmd) = name.strip_prefix("chat:") {
                 if let Some(c) = app.current_tab().and_then(|t| t.chat.borrow().clone()) {
                     c.shot(cmd);

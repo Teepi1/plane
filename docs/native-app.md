@@ -95,11 +95,11 @@ right, as in the Claude desktop app.
 - **Title bar:** over the tabs, the open tab's name and **⋯**, a menu with your other open
   tabs, *Show the terminal* (or the chat), *Show its files*, *Pause the session* and
   *Close this tab*. The button on its right shows and folds the panel.
-- **Keys line:** above the usage, the two to four keys that matter most where the keyboard
+- **Keys line:** above the usage, up to four keys, the ones that matter most where the keyboard
   is now. It changes with the view, the selected row and the open tab: on a session
   `⏎ open  p pause  x close`, on a handoff `⏎ start  v read`, while you type in a chat
   `⏎ send  ⇧⏎ new line`. In a narrow sidebar the last ones drop off. Rest the pointer on
-  the line, or on **?**, for every key that works there.
+  the line, or on **?**, for more of the keys that work there.
 - **Sidebar bottom:** your plan's usage on one line ("5h 62% · wk 31%"), green, yellow
   from 50% and red from 80%. Rest the pointer on it for the reset times and when the
   numbers are from; past 15 minutes the line also says how old they are. **?** beside it
