@@ -358,6 +358,8 @@ pub struct App {
     /// The row details last built for the tooltip: moving the pointer along a row reuses them.
     tip: RefCell<Option<(String, gtk::Box)>>,
     /// The same details opened by `i`, and the key of the row they're for.
+    /// Where the sidebar was last clicked: no tooltip until the pointer leaves that spot.
+    clicked: Cell<Option<(f64, f64)>>,
     /// The `i` details: the row they're for, the lines shown, the popover.
     peek: RefCell<Option<(String, DetailLines, gtk::Popover)>>,
     scale: Rc<Cell<f64>>,
@@ -885,6 +887,7 @@ impl App {
             menu_item: RefCell::new(None),
             shown_print: RefCell::new(String::new()),
             tip: RefCell::new(None),
+            clicked: Cell::new(None),
             peek: RefCell::new(None),
             scale: Rc::new(Cell::new(1.0)),
             colors: RefCell::new(theme::colors(&defines)),
@@ -1177,8 +1180,9 @@ impl App {
         any_click.set_button(0);
         any_click.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak = Rc::downgrade(self);
-        any_click.connect_pressed(move |_, _, _, _| {
+        any_click.connect_pressed(move |_, _, x, y| {
             if let Some(app) = weak.upgrade() {
+                app.clicked.set(Some((x, y)));
                 app.close_peek();
             }
             let weak = weak.clone();
@@ -1210,7 +1214,7 @@ impl App {
         // resting on a row: its details, as a tooltip (the list's own, so it covers whole rows)
         self.list.set_has_tooltip(true);
         let weak = Rc::downgrade(self);
-        self.list.connect_query_tooltip(move |_, _, y, _, tip| weak.upgrade().is_some_and(|app| app.row_tip(y, tip)));
+        self.list.connect_query_tooltip(move |_, x, y, _, tip| weak.upgrade().is_some_and(|app| app.row_tip(x, y, tip)));
         let weak = Rc::downgrade(self);
         self.scroller.vadjustment().connect_value_changed(move |_| {
             if let Some(app) = weak.upgrade() {
@@ -1553,7 +1557,7 @@ impl App {
                 }
             }
             if none_running {
-                let text = if loaded { "No sessions running" } else { "loading sessions…" };
+                let text = if loaded { "None running · n starts one" } else { "loading sessions…" };
                 push_at(Kind::Note, Section::Sessions, 10, 0, Value::String(text.into()));
             }
             for s in paused {
@@ -2289,7 +2293,15 @@ impl App {
 
     /// The pointer rests on a row: what it is, in full, as its tooltip. Worked out then, so
     /// its times and states are current.
-    fn row_tip(&self, y: i32, tip: &gtk::Tooltip) -> bool {
+    fn row_tip(&self, x: i32, y: i32, tip: &gtk::Tooltip) -> bool {
+        // a click already did what you came for, and rows moving under a still pointer ask too
+        if let Some((cx, cy)) = self.clicked.get() {
+            let at = self.list.compute_point(&self.sidebar, &gtk::graphene::Point::new(x as f32, y as f32));
+            if at.is_some_and(|p| (f64::from(p.x()) - cx).hypot(f64::from(p.y()) - cy) < 4.0) {
+                return false;
+            }
+            self.clicked.set(None);
+        }
         let Some(row) = self.list.row_at_y(y) else { return false };
         let Some(item) = self.item(&row.widget_name()) else { return false };
         // already open from the keyboard: not twice
@@ -2374,7 +2386,8 @@ impl App {
                 *shown = lines;
             }
         }
-        if self.hover.get() {
+        // only a tooltip that's showing: asking brings one up under a pointer left there by a click
+        if self.tip.borrow().as_ref().is_some_and(|(_, b)| b.is_mapped()) {
             self.list.trigger_tooltip_query();
         }
     }
