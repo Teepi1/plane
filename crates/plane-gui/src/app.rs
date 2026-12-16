@@ -2,9 +2,9 @@
 //!
 //! Sections, rows, states, keys and words follow the kitty sidebar. Rows are real list rows
 //! that keep their identity across refreshes, so the selection follows the item, and their
-//! order is held while you're in the list (keyboard focus or the pointer over it): a click
-//! can't land on a row that just moved. States still update in place, and anything new goes
-//! to the end of its section until you leave the list.
+//! order is held while you're in the list (the pointer over it, or its keys used a moment
+//! ago): a click can't land on a row that just moved. States still update in place, and
+//! anything new goes to the end of its section until you leave the list.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -23,7 +23,7 @@ use vte::prelude::*;
 
 use crate::editor::{self, Editor};
 use crate::store::{Snap, Store};
-use crate::text::{ago, fmt_reset, now, short_needs, tilde};
+use crate::text::{self, ago, now, short_needs, tilde};
 use crate::{icons, term, theme};
 use plane_core::files;
 use plane_core::folders::{self, Node};
@@ -36,6 +36,7 @@ mod plugins;
 mod preview;
 mod scm;
 
+use groups::{urgency, Shown, REST};
 use nav::View;
 
 /// How far each level of the handoff and project trees is set in (px).
@@ -45,6 +46,8 @@ const TREE_INDENT: i32 = 14;
 const MAX_ATTACHED: usize = 4;
 /// A click on a row that moved this recently is refused (seconds).
 const MOVED_GUARD: f64 = 0.7;
+/// After a key or click in the sidebar, the rows keep their places this long.
+const HOLD_SECS: f64 = 10.0;
 /// Messages stay this long (seconds).
 const MESSAGE_SECS: f64 = 6.0;
 
@@ -236,9 +239,7 @@ pub struct App {
     window: gtk::ApplicationWindow,
     store: Store,
     sidebar: gtk::Box,
-    needs_btn: gtk::Button,
     keys_btn: gtk::Button,
-    turn_btn: gtk::Button,
     /// + New session, the views (Sessions, Handoffs, Plugins) and Files.
     nav: nav::Nav,
     /// The right panel: Tasks, Changes, Environment.
@@ -264,8 +265,9 @@ pub struct App {
     help: gtk::Widget,
     /// Sections and Files groups folded by hand (remembered in app.json).
     collapsed: RefCell<HashSet<String>>,
-    usage_rows: Vec<(gtk::ProgressBar, gtk::Label, gtk::Label)>,
-    usage_note: gtk::Label,
+    /// The usage line: "5h 62% · wk 31%", its details in the tooltip.
+    usage: gtk::Box,
+    usage_shown: RefCell<text::Usage>,
     stack: gtk::Stack,
     scroller: gtk::ScrolledWindow,
     list: gtk::ListBox,
@@ -343,10 +345,16 @@ pub struct App {
     tree_open: RefCell<HashSet<(String, String)>>,
     /// The next list change is one you made (opening a folder): it isn't held in place.
     own_change: Cell<bool>,
+    /// The project just opened: its rows go right under its heading, the others stay put.
+    opened: RefCell<Option<String>>,
+    /// The rows were held in place at the last sync: once let go, they're sorted.
+    held: Cell<bool>,
     last_discard: RefCell<Option<PathBuf>>,
     confirm: RefCell<Option<Confirm>>,
     flash: RefCell<Option<(String, &'static str, f64)>>,
     focus_in: Cell<bool>,
+    /// When you last pressed a key or clicked in the sidebar (see `holding`).
+    used_at: Cell<f64>,
     hover: Cell<bool>,
     syncing: Cell<bool>,
     pending_key: RefCell<Option<String>>,
@@ -496,61 +504,16 @@ impl App {
         let sidebar = gtk::Box::new(gtk::Orientation::Vertical, 0);
         sidebar.add_css_class("sidebar");
         sidebar.set_size_request(220, -1);
-        let head = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-        head.add_css_class("head");
-        // the top row, where Claude's has its buttons: what wants you, and the keys
-        let head_gap = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        head_gap.set_hexpand(true);
+        // the keys, at the end of the bottom line
         let keys_btn = gtk::Button::with_label("?");
         keys_btn.add_css_class("keys-btn");
         keys_btn.set_tooltip_text(Some("Keys (?)"));
         keys_btn.set_focus_on_click(false);
         keys_btn.set_valign(gtk::Align::Center);
         clickable(&keys_btn);
-        // "2 need you" and "1 your turn": each click selects the next session in that state
-        let needs_btn = gtk::Button::with_label("");
-        needs_btn.add_css_class("count-btn");
-        needs_btn.add_css_class("needs");
-        needs_btn.set_tooltip_text(Some("Select the next session that needs you"));
-        let turn_btn = gtk::Button::with_label("");
-        turn_btn.add_css_class("count-btn");
-        turn_btn.add_css_class("turn");
-        turn_btn.set_tooltip_text(Some("Select the next session waiting for your message"));
-        for b in [&needs_btn, &turn_btn] {
-            b.set_focus_on_click(false);
-            b.set_valign(gtk::Align::Center);
-            clickable(b);
-        }
-        head.append(&needs_btn);
-        head.append(&turn_btn);
-        head.append(&head_gap);
-        head.append(&keys_btn);
-        sidebar.append(&head);
-        // one grid, so both bars share a width, as in the kitty sidebar
-        let usage = gtk::Grid::new();
-        usage.add_css_class("usage-row");
-        usage.set_column_spacing(8);
-        usage.set_row_spacing(2);
-        let mut usage_rows = vec![];
-        for (y, name) in ["5h", "wk"].into_iter().enumerate() {
-            let l = label(name, &["label"]);
-            let bar = gtk::ProgressBar::new();
-            bar.add_css_class("usage");
-            bar.set_hexpand(true);
-            bar.set_valign(gtk::Align::Center);
-            let pct = label("", &["strong"]);
-            pct.set_width_chars(4);
-            pct.set_xalign(1.0);
-            let reset = label("", &["dim"]);
-            reset.set_ellipsize(pango::EllipsizeMode::End);
-            usage.attach(&l, 0, y as i32, 1, 1);
-            usage.attach(&bar, 1, y as i32, 1, 1);
-            usage.attach(&pct, 2, y as i32, 1, 1);
-            usage.attach(&reset, 3, y as i32, 1, 1);
-            usage_rows.push((bar, pct, reset));
-        }
-        let usage_note = label("", &["dim", "usage-row"]);
-        usage_note.set_visible(false);
+        let usage = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        usage.add_css_class("usage");
+        usage.set_hexpand(true);
 
         // the nav, as in Claude's sidebar: + New session, then what the list shows, and Files
         let (nav_box, nav) = nav::build();
@@ -711,10 +674,10 @@ impl App {
         confirm_bar.set_visible(false);
         sidebar.append(&confirm_bar);
         // at the bottom, where Claude shows your account: how much of your plan's limits is used
-        let foot = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let foot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         foot.add_css_class("sidebar-foot");
         foot.append(&usage);
-        foot.append(&usage_note);
+        foot.append(&keys_btn);
         sidebar.append(&foot);
 
         // ---- tabs
@@ -799,9 +762,7 @@ impl App {
             window,
             store: Store::start(Env::from_env()),
             sidebar,
-            needs_btn,
             keys_btn,
-            turn_btn,
             nav,
             panel,
             view: Cell::new(View::Sessions),
@@ -816,8 +777,8 @@ impl App {
             auto_head: Cell::new(false),
             help,
             collapsed: RefCell::new(load_collapsed()),
-            usage_rows,
-            usage_note,
+            usage,
+            usage_shown: RefCell::default(),
             stack,
             scroller,
             list,
@@ -876,10 +837,13 @@ impl App {
             tabs: RefCell::new(vec![]),
             tree_open: RefCell::new(tree_open),
             own_change: Cell::new(false),
+            opened: RefCell::new(None),
+            held: Cell::new(false),
             last_discard: RefCell::new(None),
             confirm: RefCell::new(None),
             flash: RefCell::new(None),
             focus_in: Cell::new(false),
+            used_at: Cell::new(0.0),
             hover: Cell::new(false),
             syncing: Cell::new(false),
             pending_key: RefCell::new(None),
@@ -1019,9 +983,12 @@ impl App {
                 }
             } else if let Some(spec) = name.strip_prefix("where-row:") {
                 // where-row:KEY=OUTFILE: the middle of the first row whose key starts with KEY
+                // (or of the usage line, for "usage")
                 let (key, out) = spec.split_once('=').unwrap_or((spec, "/dev/null"));
                 let mut rows = (0..).map_while(|i| app.list.row_at_index(i));
-                if let Some(b) = rows.find(|r| r.widget_name().starts_with(key)).and_then(|r| r.compute_bounds(&app.window)) {
+                let row = rows.find(|r| r.widget_name().starts_with(key)).map(|r| r.upcast::<gtk::Widget>());
+                let at = if key == "usage" { Some(app.usage.clone().upcast()) } else { row };
+                if let Some(b) = at.and_then(|w| w.compute_bounds(&app.window)) {
                     let _ = std::fs::write(out, format!("{} {}\n", b.x() + b.width() / 2.0, b.y() + b.height() / 2.0));
                 }
             } else if let Some(p) = name.strip_prefix("touch:") {
@@ -1165,15 +1132,6 @@ impl App {
                 app.show_help();
             }
         });
-        for (b, state) in [(&self.needs_btn, "needs you"), (&self.turn_btn, "your turn")] {
-            let weak = Rc::downgrade(self);
-            b.connect_clicked(move |_| {
-                if let Some(app) = weak.upgrade() {
-                    app.select_next_in_state(state);
-                }
-            });
-        }
-
         // a click anywhere in the sidebar gives it the keyboard (Esc, the letter keys), unless
         // the click itself sent focus somewhere (a session opened on the right, say)
         let any_click = gtk::GestureClick::new();
@@ -1183,6 +1141,7 @@ impl App {
         any_click.connect_pressed(move |_, _, x, y| {
             if let Some(app) = weak.upgrade() {
                 app.clicked.set(Some((x, y)));
+                app.used_at.set(now());
                 app.close_peek();
             }
             let weak = weak.clone();
@@ -1390,7 +1349,7 @@ impl App {
         let weak = Rc::downgrade(self);
         glib::timeout_add_seconds_local(15, move || {
             let Some(app) = weak.upgrade() else { return glib::ControlFlow::Break };
-            app.show_usage(); // "resets in", "started 5m ago" move on
+            app.sync(); // "resets in" moves on, and rows held in place settle
             app.refresh_who(None); // "edited this 5m ago" too
             glib::ControlFlow::Continue
         });
@@ -1430,6 +1389,9 @@ impl App {
     }
 
     fn tick(self: &Rc<Self>) {
+        if self.held.get() && !self.holding() {
+            self.sync(); // let go: sort now, not with the next data
+        }
         // nobody looking (hidden, or another window has focus, as when minimized): the store slows its backstop; looking again refreshes at once
         self.store.set_seen(self.window.is_visible() && self.window.is_active());
         self.scm_tick();
@@ -1507,7 +1469,13 @@ impl App {
     fn snap_lists(&self) -> (Vec<Value>, Vec<Value>, Vec<Value>, Vec<Value>, Vec<Value>, Vec<Value>) {
         let snap = self.snap.borrow();
         let lost: Vec<Value> = snap.lost.iter().filter(|r| pget(r, "cause") != "standby").cloned().collect();
-        let standby: Vec<Value> = snap.lost.iter().filter(|r| pget(r, "cause") == "standby").cloned().collect();
+        let mut standby: Vec<Value> = snap.lost.iter().filter(|r| pget(r, "cause") == "standby").cloned().collect();
+        for r in &mut standby {
+            // its job has a row of its own too (paused): they can't share a key
+            if snap.sessions.iter().any(|s| pget(s, "id") == pget(r, "jobId")) {
+                r["_listed"] = true.into();
+            }
+        }
         let mine: Vec<Value> = snap.sessions.iter().filter(|s| truthy(pget(s, "bg")) && !truthy(pget(s, "stopped"))).cloned().collect();
         let paused: Vec<Value> = snap.sessions.iter().filter(|s| truthy(pget(s, "bg")) && truthy(pget(s, "stopped"))).cloned().collect();
         let windows: Vec<Value> = snap.sessions.iter().filter(|s| !truthy(pget(s, "bg"))).cloned().collect();
@@ -1516,7 +1484,8 @@ impl App {
         (lost, mine, standby, paused, windows, handoffs)
     }
 
-    fn build_items(&self) -> Vec<Item> {
+    /// The list's rows, in order. `held`: the rows are to stay where they are.
+    fn build_items(&self, held: bool) -> Vec<Item> {
         let view = self.view.get();
         if view == View::Plugins {
             return self.plugin_items();
@@ -1529,14 +1498,7 @@ impl App {
         let mut items = vec![];
         // `sub` orders rows inside a section; 0 is the heading's
         let mut push_at = |kind, section, sub, depth, obj: Value| {
-            let id = match kind {
-                Kind::Lost => py_str(pget(&obj, "sessionId")),
-                Kind::Note => format!("{section:?}"),
-                // one handoff can be listed in several folders: a row for each place
-                Kind::Handoff if obj.get("_place").is_some() => format!("{}\n{}", py_str(pget(&obj, "id")), py_str(pget(&obj, "_place"))),
-                _ => py_str(pget(&obj, "id")),
-            };
-            let key = format!("{kind:?}:{id}");
+            let key = if kind == Kind::Note { format!("Note:{section:?}") } else { row_key(kind, &obj) };
             items.push(Item { key, kind, section, sub, depth, obj });
         };
         let total = handoffs.len();
@@ -1545,14 +1507,25 @@ impl App {
                 push_at(Kind::Lost, Section::Lost, 1, 0, r);
             }
             let none_running = mine.is_empty() && standby.is_empty();
-            // running sessions: each project (git repository) folds like a section, its sessions under it
+            // running sessions: each project (git repository) folds like a section, its sessions
+            // under it. One with a single session has no heading: its row names the project.
+            let was = Shown::of(&self.items.borrow(), held);
             for (root, members) in self.by_project(mine, standby) {
-                let obj = self.project_obj(&root, &members);
-                let open = !self.collapsed.borrow().contains(&format!("Repo:{root}"));
-                push_at(Kind::Repo, Section::Sessions, 1, 0, obj);
+                let heading = format!("Repo:{root}");
+                if !was.heads(&heading, members.len()) {
+                    // (folded earlier or not: with no heading, nothing could show it again)
+                    for (kind, o) in members {
+                        push_at(kind, Section::Sessions, 1, 0, o);
+                    }
+                    continue;
+                }
+                let open = !self.collapsed.borrow().contains(&heading);
+                let just_opened = self.opened.borrow().as_ref() == Some(&heading);
+                push_at(Kind::Repo, Section::Sessions, 1, 0, self.project_obj(&root, &members));
                 if open {
                     for (kind, o) in members {
-                        push_at(kind, Section::Sessions, 1, 1, o);
+                        let depth = u8::from(just_opened || was.under(&row_key(kind, &o)));
+                        push_at(kind, Section::Sessions, 1, depth, o);
                     }
                 }
             }
@@ -1722,11 +1695,15 @@ impl App {
         }
         match item.kind {
             Kind::Handoff => caption.add_css_class("also"), // the other folders it's in
-            Kind::Session | Kind::Plugin => caption.add_css_class("where"), // its project, its source
+            Kind::Session | Kind::Lost | Kind::Plugin => {
+                caption.add_css_class("where"); // its project, its source
+                caption.set_ellipsize(pango::EllipsizeMode::End); // a long one leaves the name its room
+                caption.set_max_width_chars(18);
+            }
             _ => {}
         }
         // set in under its project or folder (the row's own padding stays, for the selection bar)
-        let depth = if matches!(item.kind, Kind::Session | Kind::Repo) { 0 } else { item.depth as i32 };
+        let depth = if matches!(item.kind, Kind::Session | Kind::Lost | Kind::Repo) { 0 } else { item.depth as i32 };
         b.set_margin_start(TREE_INDENT * depth);
         if item.kind == Kind::Note {
             row.add_css_class("note");
@@ -1765,6 +1742,22 @@ impl App {
         }
         if item.kind == Kind::Repo {
             r.state.set_visible(true); // how many sessions are in it
+            // folded, its icon says what's waiting inside, as the hidden rows would
+            let inside = if self.node_open(item) {
+                None
+            } else if num(pget(&item.obj, "needs")) > 0.0 {
+                Some(("needs", "warn"))
+            } else if num(pget(&item.obj, "turn")) > 0.0 {
+                Some(("turn", "accent"))
+            } else {
+                None
+            };
+            if let Some((icon, tone)) = inside {
+                r.glyph.set_icon_name(Some(&icons::name(icon)));
+                set_tone(&r.glyph, tone);
+            }
+            r.glyph.set_visible(inside.is_some());
+            r.row.update_property(&[gtk::accessible::Property::Description(&self.repo_summary(&item.obj))]);
             return;
         }
         if matches!(item.kind, Kind::Project | Kind::Folder) {
@@ -1813,6 +1806,9 @@ impl App {
         if item.kind == Kind::Repo {
             // a project folds like a section: remembered in app.json
             self.toggle_collapsed(&item.key);
+            if !is_open {
+                *self.opened.borrow_mut() = Some(item.key.clone());
+            }
         } else if is_open {
             self.tree_open.borrow_mut().remove(&key);
         } else {
@@ -1820,8 +1816,8 @@ impl App {
         }
         if item.kind != Kind::Repo {
             self.save_tree();
+            self.own_change.set(true);
         }
-        self.own_change.set(true);
         *self.pending_key.borrow_mut() = Some(item.key.clone());
         self.sync();
         self.focus_list();
@@ -1845,7 +1841,7 @@ impl App {
         if item.depth > 0 {
             let items = self.items.borrow().clone();
             if let Some(at) = items.iter().position(|i| i.key == item.key) {
-                if let Some(parent) = items[..at].iter().rev().find(|i| i.depth < item.depth && i.kind != Kind::Head) {
+                if let Some(parent) = items[..at].iter().rev().find(|i| i.depth < item.depth && matches!(i.kind, Kind::Project | Kind::Folder | Kind::Repo)) {
                     let row = self.rows.borrow().get(&parent.key).map(|r| r.row.clone());
                     if let Some(row) = row {
                         self.list.select_row(Some(&row));
@@ -1872,24 +1868,36 @@ impl App {
         self.selected_key().and_then(|k| self.item(&k))
     }
 
+    /// Whether the rows stay where they are: the pointer is over the list, or you used its
+    /// keys a moment ago, or it's asking you something. Focus alone isn't enough: left in
+    /// the sidebar, it would keep a session that needs you from ever rising to the top.
+    fn holding(&self) -> bool {
+        let keys = self.focus_in.get() && (now() - self.used_at.get() < HOLD_SECS || self.confirm.borrow().is_some() || self.peek.borrow().is_some());
+        self.hover.get() || keys
+    }
+
     /// Rebuild the list from the latest data, keeping each row's widget (and so the
     /// selection) and holding the order while you're in the list.
     fn sync(self: &Rc<Self>) {
-        let items = self.build_items();
-        let selected = self.selected_key();
-        let sel_index = self.list.selected_row().map(|r| r.index()).unwrap_or(0);
         // a change you made yourself (opening a folder) isn't held in place: its rows go
         // under the row you clicked, not to the end
-        let frozen = (self.focus_in.get() || self.hover.get()) && !self.own_change.replace(false);
+        let own = self.own_change.replace(false);
+        let frozen = self.holding() && !own;
+        self.held.set(frozen);
+        let items = self.build_items(frozen);
+        self.opened.borrow_mut().take();
+        let selected = self.selected_key();
+        let sel_index = self.list.selected_row().map(|r| r.index()).unwrap_or(0);
         // the rows as they'd look: when that's unchanged, only the small things need updating
         let shown_id = self.shown_session();
-        let mut print = format!("{frozen}|{shown_id:?}|{}|{}\n", self.snap.borrow().handoffs.len(), self.pending_key.borrow().is_some());
+        let mut print = format!("{frozen}|{shown_id:?}|{}\n", self.snap.borrow().handoffs.len());
         for it in &items {
-            print.push_str(&format!("{}|{:?}|{}|{:?}|{}\n", it.key, it.section, it.sub, self.row_look(it), also_in(&it.obj)));
+            print.push_str(&format!("{}|{:?}|{}|{:?}|{}|{}\n", it.key, it.section, it.sub, self.row_look(it), self.row_caption(it), pget(&it.obj, "turn")));
         }
-        if *self.shown_print.borrow() == print {
+        // (a row waiting to be selected is work too, even with every row as it was)
+        if self.pending_key.borrow().is_none() && *self.shown_print.borrow() == print {
             *self.items.borrow_mut() = items; // fresh data behind the same rows, for actions
-            self.show_attention();
+            self.show_nav_counts();
             self.show_usage();
             self.show_message();
             self.refresh_details();
@@ -1900,12 +1908,23 @@ impl App {
             let placed = self.placed.borrow();
             let mut order = self.order.borrow_mut();
             order.clear();
+            let mut heading = None; // the project heading above, as (its place, its index here)
             for (i, it) in items.iter().enumerate() {
-                let rank = if frozen && !placed.is_empty() { placed.get(&it.key).map(|p| p.0).unwrap_or(1_000_000 + i) } else { i };
+                let place = placed.get(&it.key).map(|p| p.0 * 10_000);
+                if it.depth == 0 {
+                    heading = place.filter(|_| it.kind == Kind::Repo).map(|p| (p, i));
+                }
+                let rank = if frozen && !placed.is_empty() {
+                    // a project just opened: its rows go between its heading and the next row
+                    place.or(heading.map(|(p, at)| p + i - at)).unwrap_or(1_000_000_000 + i)
+                } else {
+                    i
+                };
                 order.insert(it.key.clone(), (it.section.order(), it.sub, rank));
             }
         }
-        *self.items.borrow_mut() = items.clone();
+        let old = self.items.replace(items.clone());
+        let old_keys: Vec<String> = self.selectable_rows().iter().map(|r| r.widget_name().to_string()).collect();
         self.syncing.set(true);
         let shown_id = self.shown_session();
         let keys: HashSet<&str> = items.iter().map(|i| i.key.as_str()).collect();
@@ -1932,8 +1951,14 @@ impl App {
         // when each row last moved, for the "list just changed" guard
         let t = now();
         let mut i = 0;
+        let mut in_project = false; // the row above is a project's
         while let Some(row) = self.list.row_at_index(i) {
             let key = row.widget_name().to_string();
+            // a session with no heading of its own, set apart from the project above it
+            let item = items.iter().find(|it| it.key == key);
+            let lone = item.is_some_and(|it| it.kind != Kind::Repo && self.row_project(it).is_some());
+            if lone && in_project { row.add_css_class("apart") } else { row.remove_css_class("apart") }
+            in_project = item.is_some_and(|it| it.section == Section::Sessions) && !lone;
             let mut placed = self.placed.borrow_mut();
             match placed.get(&key) {
                 Some(&(at, _)) if at == i as usize => {}
@@ -1943,13 +1968,20 @@ impl App {
             }
             i += 1;
         }
-        // the selection follows its item; if that's gone, it stays at the same place
+        // the selection follows its item; if that's gone, it goes to what stands for it, or
+        // to the nearest row that was beside it (the list may just have been sorted)
         let pending = self.pending_key.borrow_mut().take();
         // a heading the app fell back to (nothing else was there yet) gives way to a row
         let selected = selected.filter(|k| !(self.auto_head.get() && k.starts_with("Head:")));
         // "Handoff:ID" means that handoff wherever it's listed: its first row
         let pending = pending.map(|k| self.first_row_for(&k));
-        let want = pending.or(selected).filter(|k| self.rows.borrow().contains_key(k));
+        let here = |k: &String| self.rows.borrow().contains_key(k);
+        let find = |k: String| Some(k.clone()).filter(here).or_else(|| self.stand_in(&k, &old, &items).filter(here));
+        let beside = |k: &String| {
+            let at = old_keys.iter().position(|o| o == k)?;
+            old_keys[at + 1..].iter().chain(old_keys[..at].iter().rev()).find(|o| here(o) && !o.starts_with("Head:")).cloned()
+        };
+        let want = pending.and_then(find).or_else(|| selected.clone().and_then(find)).or_else(|| selected.as_ref().and_then(beside));
         match want {
             Some(k) => {
                 let row = self.rows.borrow()[&k].row.clone();
@@ -1960,10 +1992,44 @@ impl App {
             None => self.select_near(sel_index),
         }
         self.syncing.set(false);
-        self.show_attention();
+        self.show_nav_counts();
         self.show_usage();
         self.show_message();
         self.refresh_details();
+    }
+
+    /// What to select for a row that left the list, so that a key like `p` can't land on an
+    /// unrelated session: for a heading, the project's remaining session; for a session, the
+    /// folded heading it's under, or the nearest one left in its project, or the folded Paused.
+    fn stand_in(&self, key: &str, old: &[Item], new: &[Item]) -> Option<String> {
+        let project = |it: &Item| self.project_of(&Self::member_cwd(it.kind, &it.obj));
+        let running = |it: &&Item| it.section == Section::Sessions && matches!(it.kind, Kind::Session | Kind::Lost);
+        if let Some(root) = key.strip_prefix("Repo:") {
+            return new.iter().filter(running).find(|it| project(it) == root).map(|it| it.key.clone());
+        }
+        let (_, mine, standby, paused, _, _) = self.snap_lists();
+        let was: Vec<&Item> = old.iter().filter(running).collect();
+        let at = was.iter().position(|it| it.key == key);
+        let root = match at {
+            Some(at) => project(was[at]),
+            // (coming back from another view, the rows before this were that view's)
+            None => {
+                let mut all = mine.iter().map(|o| (Kind::Session, o)).chain(standby.iter().map(|o| (Kind::Lost, o)));
+                let (kind, o) = all.find(|(kind, o)| row_key(*kind, o) == key)?;
+                self.project_of(&Self::member_cwd(kind, o))
+            }
+        };
+        let heading = format!("Repo:{root}");
+        if self.collapsed.borrow().contains(&heading) && new.iter().any(|it| it.key == heading) {
+            return Some(heading);
+        }
+        let left = |it: &&&Item| project(it) == root && new.iter().filter(running).any(|n| n.key == it.key);
+        let at = at?;
+        if let Some(it) = was[at + 1..].iter().find(left).or_else(|| was[..at].iter().rev().find(left)) {
+            return Some(it.key.clone());
+        }
+        let folded = format!("Head:{:?}", Section::Paused);
+        paused.iter().any(|o| row_key(Kind::Session, o) == key).then_some(folded)
     }
 
     /// Select the selectable row at or nearest after `index` (or before, at the end).
@@ -2044,58 +2110,47 @@ impl App {
         }
     }
 
-    fn show_attention(&self) {
-        let (_, mine, standby, _, _, _) = self.snap_lists();
-        let mut states: Vec<&str> = mine.iter().map(session_state).collect();
-        states.extend(standby.iter().map(|r| if pget(r, "jobState") == "blocked" { "needs you" } else { "your turn" }));
-        let needs = states.iter().filter(|s| **s == "needs you").count();
-        let turn = states.iter().filter(|s| **s == "your turn").count();
-        self.needs_btn.set_label(&format!("{needs} need{} you", if needs == 1 { "s" } else { "" }));
-        self.needs_btn.set_visible(needs > 0);
-        self.turn_btn.set_label(&format!("{turn} your turn"));
-        self.turn_btn.set_visible(turn > 0);
-        self.show_nav_counts();
-    }
-
-    /// The header count buttons: select the next running session in `state` (after the
-    /// selected one, round to the first), opening its project if that's folded.
-    fn select_next_in_state(self: &Rc<Self>, state: &str) {
+    /// `a`: select the next session waiting for you (after the selected one, round to the
+    /// first): those that need you, then those where it's your turn. A folded project
+    /// opens on the way to one inside it.
+    fn select_next_waiting(self: &Rc<Self>) {
         self.cancel_confirm();
+        // in the order the list has them, folded or not
+        let (_, mine, standby, _, _, _) = self.snap_lists();
+        let mut waiting: Vec<(usize, String, String)> = vec![];
+        for (root, members) in self.by_project(mine, standby) {
+            let heading = format!("Repo:{root}");
+            for (kind, o) in members {
+                let u = urgency(Self::member_state(kind, &o));
+                if u < REST {
+                    waiting.push((u, row_key(kind, &o), heading.clone()));
+                }
+            }
+        }
+        waiting.sort_by_key(|w| w.0);
+        if waiting.is_empty() {
+            self.say("no session is waiting for you", "info");
+            return;
+        }
         if self.stack.visible_child_name().as_deref() != Some("list") {
             self.back_to_list();
         }
         if self.view.get() != View::Sessions {
             self.set_view(View::Sessions);
         }
-        // a folded project hides its sessions: open the ones that have a session in `state`
-        let hidden: Vec<String> = {
-            let (_, mine, standby, _, _, _) = self.snap_lists();
-            self.by_project(mine, standby)
-                .into_iter()
-                .filter(|(_, members)| members.iter().any(|(k, o)| Self::member_state(*k, o) == state))
-                .map(|(root, _)| format!("Repo:{root}"))
-                .filter(|key| self.collapsed.borrow().contains(key))
-                .collect()
-        };
-        for key in hidden {
-            self.toggle_collapsed(&key);
+        let cur = self.selected_key().and_then(|k| waiting.iter().position(|w| w.1 == k));
+        let (_, key, project) = &waiting[cur.map(|c| (c + 1) % waiting.len()).unwrap_or(0)];
+        // (a saved fold that hides nothing now, its project having no heading, stays saved)
+        let hidden = !self.rows.borrow().contains_key(key) && self.collapsed.borrow().contains(project);
+        if hidden {
+            let p = project;
+            self.toggle_collapsed(p);
+            *self.opened.borrow_mut() = Some(p.clone());
         }
+        self.auto_head.set(false);
+        *self.pending_key.borrow_mut() = Some(key.clone());
         self.sync();
-        let in_state: Vec<gtk::ListBoxRow> = self
-            .selectable_rows()
-            .into_iter()
-            .filter(|r| {
-                self.item(&r.widget_name())
-                    .is_some_and(|i| i.section == Section::Sessions && matches!(i.kind, Kind::Session | Kind::Lost) && self.row_look(&i).3 == state)
-            })
-            .collect();
-        if in_state.is_empty() {
-            return;
-        }
-        let cur = self.list.selected_row().and_then(|s| in_state.iter().position(|r| *r == s));
-        let next = &in_state[cur.map(|c| (c + 1) % in_state.len()).unwrap_or(0)];
-        self.list.select_row(Some(next));
-        next.grab_focus();
+        self.focus_list();
     }
 
     /// Folds or opens a section by hand (remembered).
@@ -2145,30 +2200,23 @@ impl App {
     }
 
     fn show_usage(&self) {
-        let usage = self.snap.borrow().usage.clone();
-        for ((bar, pct, reset), key) in self.usage_rows.iter().zip(["five_hour", "seven_day"]) {
-            let w = pget(&usage, key);
-            if !w.is_object() {
-                bar.set_visible(false);
-                pct.set_text("no data yet");
-                set_tone(pct, "dim");
-                reset.set_text("");
-                continue;
-            }
-            let p = num(pget(w, "pct"));
-            let tone = if p < 50.0 { "ok" } else if p < 80.0 { "warn" } else { "bad" };
-            bar.set_visible(true);
-            bar.set_fraction((p / 100.0).clamp(0.0, 1.0));
-            set_tone(bar, tone);
-            pct.set_text(&format!("{p:.0}%"));
-            set_tone(pct, tone);
-            let r = fmt_reset(pget(w, "resetsAt"));
-            reset.set_text(&if r.is_empty() { String::new() } else { format!("resets {r}") });
+        let usage = text::usage(&self.snap.borrow().usage);
+        if *self.usage_shown.borrow() == usage {
+            return; // an open tooltip stays as it is
         }
-        let updated = num(pget(&usage, "updatedAt"));
-        let stale = updated > 0.0 && now() - updated > 900.0;
-        self.usage_note.set_text(&if stale { format!("usage as of {}", ago(updated)) } else { String::new() });
-        self.usage_note.set_visible(stale);
+        while let Some(w) = self.usage.first_child() {
+            self.usage.remove(&w);
+        }
+        for (words, tone) in &usage.line {
+            let l = label(words, &[tone, if *tone == "dim" { "word" } else { "pct" }]);
+            if words.ends_with("yet") {
+                l.set_ellipsize(pango::EllipsizeMode::End); // in a narrow sidebar the numbers keep their room
+            }
+            self.usage.append(&l);
+        }
+        self.usage.set_tooltip_text(Some(&usage.details));
+        self.usage.update_property(&[gtk::accessible::Property::Label(&usage.details)]);
+        *self.usage_shown.borrow_mut() = usage;
     }
 
     fn detail_lines(&self, item: &Item) -> DetailLines {
@@ -2287,6 +2335,16 @@ impl App {
                 }
             }
             Kind::Note => out.push((name, "", 3)),
+        }
+        // a running session with no project heading over it says what the heading would
+        if item.kind != Kind::Repo {
+            if let Some(root) = self.row_project(item) {
+                let name = self.project_label(&root);
+                if Self::member_cwd(item.kind, o) != root {
+                    out.push((format!("project {name} · {}", tilde(&root, home)), "", 2)); // a worktree or a subfolder
+                }
+                out.push((format!("n starts another session in {name}."), "", 2));
+            }
         }
         out
     }
@@ -2486,6 +2544,7 @@ impl App {
         if is_modifier(key) {
             return glib::Propagation::Proceed; // Shift, on the way to G
         }
+        self.used_at.set(now());
         let peeking = self.close_peek();
         if peeking && matches!(key, K::Escape | K::i) {
             return glib::Propagation::Stop;
@@ -2591,12 +2650,13 @@ impl App {
                 }
             }
             K::i => self.open_peek(),
+            K::a => self.select_next_waiting(),
             K::slash => self.find_a_file(),
             K::t => self.toggle_panel(),
             K::Escape if self.view.get() != View::Sessions => self.set_view(View::Sessions),
-            K::n => match (kind, item) {
-                (Some(Kind::Repo), Some(i)) => self.new_session_in(sval(&i.obj, "cwd").to_owned()),
-                _ => self.new_session(),
+            K::n => match item.and_then(|i| self.row_project(&i)) {
+                Some(root) => self.new_session_in(root),
+                None => self.new_session(),
             },
             K::e => {
                 if let (Some(Kind::Plugin), Some(i)) = (kind, item) {
@@ -2760,7 +2820,6 @@ impl App {
                 }
                 Kind::Repo => {
                     acts.append(Some(if self.node_open(i) { "Close" } else { "Open" }), Some("row.open"));
-                    acts.append(Some("New session here…"), Some("row.new-here"));
                 }
                 Kind::Plugin => {
                     acts.append(Some("Show its files"), Some("row.open"));
@@ -2773,6 +2832,9 @@ impl App {
                 }
                 Kind::Head => acts.append(Some(if truthy(pget(o, "folded")) { "Show this section" } else { "Fold this section" }), Some("row.open")),
                 Kind::Note => {}
+            }
+            if self.row_project(i).is_some() {
+                acts.append(Some("New session here…"), Some("row.new-here"));
             }
             menu.append_section(None, &acts);
         }
@@ -2827,7 +2889,11 @@ impl App {
         add("git-pull", |app, i| app.git_action(&App::git_root(i), "pull"));
         add("git-push", |app, i| app.git_action(&App::git_root(i), "push"));
         add("git-fetch", |app, i| app.git_action(&App::git_root(i), "fetch"));
-        add("new-here", |app, i| app.new_session_in(sval(&i.obj, "cwd").to_owned()));
+        add("new-here", |app, i| {
+            if let Some(root) = app.row_project(i) {
+                app.new_session_in(root);
+            }
+        });
         add("toggle-plugin", |app, i| app.toggle_plugin(&i.obj));
         let a = gio::SimpleAction::new("new", None);
         let weak = Rc::downgrade(self);
@@ -5386,6 +5452,21 @@ fn kitty_plane_shows() -> Option<String> {
     None
 }
 
+/// A row's name in the list: its kind and what it stands for.
+fn row_key(kind: Kind, o: &Value) -> String {
+    let id = match kind {
+        // put on standby, or live again: still the same row, so it keeps its place and the selection
+        Kind::Lost if pget(o, "cause") == "standby" && truthy(pget(o, "jobId")) && !truthy(pget(o, "_listed")) => {
+            return format!("Session:{}", py_str(pget(o, "jobId")));
+        }
+        Kind::Lost => py_str(pget(o, "sessionId")),
+        // one handoff can be listed in several folders: a row for each place
+        Kind::Handoff if o.get("_place").is_some() => format!("{}\n{}", py_str(pget(o, "id")), py_str(pget(o, "_place"))),
+        _ => py_str(pget(o, "id")),
+    };
+    format!("{kind:?}:{id}")
+}
+
 /// Shift, Ctrl and the like, pressed by themselves.
 fn is_modifier(key: gdk::Key) -> bool {
     use gdk::Key as K;
@@ -5405,7 +5486,9 @@ fn help_page() -> (gtk::Widget, gtk::Widget) {
         ("#", "SESSIONS"),
         ("", "Running sessions are grouped by project; a worktree sits under its repository."),
         ("Enter / click", "on a project: open / close"),
-        ("n", "on a project: new session there"),
+        ("", "What needs you comes first, then your turn, then the rest. Rows keep their places while the pointer is over them, and for 10 seconds after you use a key or click there."),
+        ("a", "next session waiting for you"),
+        ("n", "on a project, or a running session that names it: new session there"),
         ("x", "close: off the list, conversation kept"),
         ("p", "pause: moves it to Paused"),
         ("#", "HANDOFFS"),

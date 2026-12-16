@@ -1,5 +1,6 @@
 #!/bin/sh
-# A real pointer resting on a row, off-screen, against the made-up home: for each kind of row,
+# A real pointer resting on a row, off-screen, against the made-up home: for each kind of row
+# and the usage line,
 # a picture just before the tooltip and one with it (NAME-before.png, NAME.png). Fails when
 # the two are the same, so no tooltip came. Look at the pictures for what it says.
 #   tools/hover_check.sh OUTDIR
@@ -34,9 +35,12 @@ run() { # NAME ROWKEY KEYS...
 }
 
 run session Session:
+run lone Session:f6a7b8c9
+run repo Repo:
 run heading Head:
 run project Project: handoffs
 run handoff Handoff: handoffs j Right j Right j
 run plugin Plugin: plugins
 run git Git: source
+run usage usage
 exit $fail

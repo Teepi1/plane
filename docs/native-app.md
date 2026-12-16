@@ -95,8 +95,10 @@ right, as in the Claude desktop app.
 - **Title bar:** over the tabs, the open tab's name and **⋯**, a menu with your other open
   tabs, *Show the terminal* (or the chat), *Show its files*, *Pause the session* and
   *Close this tab*. The button on its right shows and folds the panel.
-- **Sidebar top:** the counts ("1 needs you", "2 your turn") and **?**, which lists the keys.
-- **Sidebar bottom:** your plan's usage (5-hour and weekly).
+- **Sidebar bottom:** your plan's usage on one line ("5h 62% · wk 31%"), green, yellow
+  from 50% and red from 80%. Rest the pointer on it for the reset times and when the
+  numbers are from; past 15 minutes the line also says how old they are. **?** beside it
+  lists the keys.
 
 The top of the sidebar is a nav, laid out like the Claude desktop app's:
 
@@ -118,11 +120,23 @@ The **Sessions** view lists your running sessions, with sections for the rest: C
 crash above them, Paused and In other windows below.
 - **Running sessions** always show, grouped by project as Claude's sidebar does. A project is
   the git repository a session works in. A session in a worktree is listed under the
-  repository it came from. A folder outside any repository is its own project. The
-  project used most recently is first.
+  repository it came from. A folder outside any repository is its own project.
+- **Order:** what needs you comes first, then your turn, then the rest: projects by their
+  most urgent session, then sessions inside each. Equal ones go by most recently used.
+  `a` selects the next session waiting for you, opening its project if it's folded.
+- **Rows don't move under the pointer.** While it's over the list, every row keeps its
+  place and only the icons change; the list sorts itself when the pointer leaves. After a
+  key or a click there, it also waits 10 seconds, or until you go to a tab.
+  (A crash is the exception: *Cut off by a crash* appears at the top at once.)
+- **The selection stays with its project.** When the selected session leaves the list, the
+  nearest one left in its project is selected. With none left, pausing selects the folded
+  *Paused* heading, so a second `p` can't pause another project's session.
 - **Projects:** click a project (or press ← / →) to fold it; folded projects are
-  remembered. `n` on a project, or right-click › *New session here…*, starts a session in
-  it, skipping the folder question.
+  remembered. A folded one shows the icon of the most urgent session waiting inside.
+- **One session in a project:** no heading; the session's row ends with the project's name.
+  The heading comes with a second session (folded, if you folded that project before).
+- **New session in a project:** `n` on its heading, or on a running session that names it, or
+  right-click › *New session here…*. It skips the folder question.
 - **Paused** and **In other windows** name each session's project at the end of its row.
 - **Headings:** the other sections each have a heading row with its count. Click it (or press ← / →)
   to fold or show the section. Folded sections are remembered.
@@ -141,8 +155,7 @@ crash above them, Paused and In other windows below.
 
 Rest the pointer on any row for what it is: its state in words, its folder and branch, what
 it needs from you, or a handoff's prompt. With the keyboard, `i` shows the same for the
-selected row and ↑ ↓ take it along. The counts at the top ("1 needs you", "2 your turn") are buttons: each click selects the next
-session in that state, opening its project if it's folded.
+selected row and ↑ ↓ take it along.
 
 To act on a row:
 - Click a session to open it in a tab, or double-click a handoff to start it.
@@ -399,6 +412,8 @@ in a throwaway runtime folder, so the app on your screen is never touched:
 | `tools/editor_check.sh DIR` | Outside edits, conflicts, refused saves. |
 | `tools/files_ops_check.sh DIR` | New, rename, trash, the live tree, find a file. |
 | `tools/hover_check.sh DIR` | A real pointer resting on a row of each kind: pictures of the tooltips (headless Chrome). |
+| `tools/hold_check.sh DIR` | Rows stay put under a real pointer while sessions come, go and change state, and sort when it leaves (headless Chrome). |
+| `tools/select_check.sh DIR` | The selection stays with its session, or its project, when rows leave the list, so `p` never pauses another project's session (real keys, no browser). |
 | `tools/click_check.sh DIR` | A real mouse click on a path in a session tab (headless Chrome). |
 | `tools/edit_check.sh DIR` | `plane-next edit`, with the app running and without. |
 | `tools/actions_check.py` | Each sidebar action against the Python version. |

@@ -131,7 +131,7 @@ impl App {
             + snap.lost.iter().filter(|r| pget(r, "cause") == "standby").count();
         let set = |l: &gtk::Label, n: usize| l.set_text(&if n == 0 { String::new() } else { n.to_string() });
         set(&self.nav.sessions.count, running);
-        // the count turns warm while a session needs you, as the header's button does
+        // the count turns warm while a session needs you, whichever view is showing
         let needs = snap.sessions.iter().filter(|s| truthy(pget(s, "bg")) && session_state(s) == "needs you").count()
             + snap.lost.iter().filter(|r| pget(r, "cause") == "standby" && pget(r, "jobState") == "blocked").count();
         if needs > 0 {
