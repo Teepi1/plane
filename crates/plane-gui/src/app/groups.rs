@@ -8,7 +8,7 @@ use std::path::Path;
 
 use plane_core::repo;
 use plane_core::state::session_state;
-use plane_core::{or, pget, py_str};
+use plane_core::{num, or, pget, py_str};
 use serde_json::{json, Value};
 
 use super::{also_in, sval, App, Item, Kind, Section};
@@ -23,6 +23,11 @@ pub(super) fn urgency(state: &str) -> usize {
 }
 /// The `urgency` of a session that isn't waiting for you.
 pub(super) const REST: usize = 2;
+
+/// When you last used a running session, or a standby one.
+fn last_used(o: &Value) -> f64 {
+    num(or(&[pget(o, "usedAt"), pget(o, "lastActive"), pget(o, "seenAt"), &Value::from(0)]))
+}
 
 /// Sorts each group by `rank`, then the groups by their first member's. Equal ones keep
 /// the order they came in (most recently used first).
@@ -116,11 +121,13 @@ impl App {
         }
     }
 
-    /// Running sessions, then standby ones, grouped by project: the most urgent first,
+    /// Running and standby sessions, grouped by project: the most urgent first,
     /// among the projects and inside each, then the most recently used.
     pub(super) fn by_project(&self, mine: Vec<Value>, standby: Vec<Value>) -> Vec<(String, Vec<(Kind, Value)>)> {
         let mut groups: Vec<(String, Vec<(Kind, Value)>)> = vec![];
         let members = mine.into_iter().map(|s| (Kind::Session, s)).chain(standby.into_iter().map(|r| (Kind::Lost, r)));
+        let mut members: Vec<(Kind, Value)> = members.collect();
+        members.sort_by(|(_, a), (_, b)| last_used(b).total_cmp(&last_used(a)));
         for (kind, o) in members {
             let root = self.project_of(&Self::member_cwd(kind, &o));
             match groups.iter_mut().find(|(r, _)| *r == root) {

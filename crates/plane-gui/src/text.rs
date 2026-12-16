@@ -96,7 +96,7 @@ pub fn usage(data: &Value) -> Usage {
             details.push(format!("{long}: no data yet"));
             continue;
         }
-        let p = num(pget(w, "pct"));
+        let p = num(pget(w, "pct")).round(); // the color goes by the number you see
         line.push((format!("{p:.0}%"), if p < 50.0 { "ok" } else if p < 80.0 { "warn" } else { "bad" }));
         let r = fmt_reset(pget(w, "resetsAt"));
         let resets = match r.as_str() {

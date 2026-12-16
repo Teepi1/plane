@@ -126,12 +126,12 @@ crash above them, Paused and In other windows below.
   `a` selects the next session waiting for you, opening its project if it's folded.
 - **Rows don't move under the pointer.** While it's over the list, every row keeps its
   place and only the icons change; the list sorts itself when the pointer leaves. After a
-  key or a click in the sidebar, it waits 10 seconds.
+  key or a click there, it also waits 10 seconds, or until you go to a tab.
 - **Projects:** click a project (or press ← / →) to fold it; folded projects are
   remembered. A folded one shows the icon of the most urgent session waiting inside.
 - **One session in a project:** no heading; the session's row ends with the project's name.
   The heading comes with a second session (folded, if you folded that project before).
-- **New session in a project:** `n` on its heading, or on a row that names it, or
+- **New session in a project:** `n` on its heading, or on a running session that names it, or
   right-click › *New session here…*. It skips the folder question.
 - **Paused** and **In other windows** name each session's project at the end of its row.
 - **Headings:** the other sections each have a heading row with its count. Click it (or press ← / →)

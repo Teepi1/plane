@@ -59,6 +59,11 @@ const expect = async (what, want, secs = 14) => {
   failed = 1;
   console.log(`FAIL ${what}\n  want ${want.join(" | ")}\n  got  ${got.join(" | ")}`);
 };
+const expectSelected = (what, want) => {
+  const got = readFileSync(`${out}/live`, "utf8").split("\n").find((l) => l.startsWith("*"))?.split("\t")[2];
+  if (got !== want) failed = 1;
+  console.log(got === want ? `ok ${what}` : `FAIL ${what}\n  want ${want}\n  got  ${got}`);
+};
 
 const start = ["# web-app", "Release notes v2.4", "Checkout page tests", "# plane", "Handoff folders", "Keyboard covers the field", "Dark mode (notes-site)"];
 await expect("what needs you is first; a project folded earlier still shows its only session", start);
@@ -82,18 +87,28 @@ await sleep(12000); // past the next full refresh
 await expect("pointer on the list: still the same 12 s later", held, 1);
 change((rows) => rows.filter((r) => r.id !== "e5f6a7b8")); // web-app is down to one
 await expect("pointer on the list: a project down to one session keeps its heading", held.filter((r) => r !== "Checkout page tests"));
+// fold web-app and open it again (its heading is the row above the pointer): the projects
+// keep their places, though "plane" is the urgent one by now
+const click = async () => {
+  for (const type of ["mousePressed", "mouseReleased"]) await mouse(type, x, y - 30, { button: "left", clickCount: 1 });
+  await sleep(1200);
+};
+const rest = ["# plane", "Handoff folders", "Keyboard covers the field", "Dark mode (notes-site)", "Write the FAQ (notes-site)"];
+await click();
+await expect("a held project folded by a click: its heading and the others stay", ["# web-app", ...rest], 2);
+await click();
+await expect("opened again: its session is back under it", ["# web-app", "Release notes v2.4", ...rest], 2);
 
 await mouse("mouseMoved", 700, 400);
-await expect("pointer gone: sorted; the second session brings back the folded heading", ["# plane", "Keyboard covers the field", "Handoff folders", "# notes-site", "Release notes v2.4 (web-app)"], 4);
+await expect("pointer gone: sorted; the second session brings back the folded heading", ["# plane", "Keyboard covers the field", "Handoff folders", "# notes-site", "Release notes v2.4 (web-app)"]);
+expectSelected("the heading that was selected is gone: its session is selected", "Release notes v2.4");
 change((rows) => rows.filter((r) => r.id !== "0a0b0c0d"));
 const single = ["# plane", "Keyboard covers the field", "Handoff folders", "Dark mode (notes-site)", "Release notes v2.4 (web-app)"];
 await expect("back to one session: it shows again", single);
 
 // a click in the list (on the plane heading, twice: closed and open again), then the pointer leaves
-for (const n of [1, 2]) {
-  for (const type of ["mousePressed", "mouseReleased"]) await mouse(type, x, y - 30, { button: "left", clickCount: 1 });
-  await sleep(1200);
-}
+await click();
+await click();
 await mouse("mouseMoved", 700, 400);
 const clicked = Date.now();
 setState("c3d4e5f6", "blocked");

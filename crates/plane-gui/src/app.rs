@@ -345,6 +345,10 @@ pub struct App {
     tree_open: RefCell<HashSet<(String, String)>>,
     /// The next list change is one you made (opening a folder): it isn't held in place.
     own_change: Cell<bool>,
+    /// The project just opened: its rows go right under its heading, the others stay put.
+    opened: RefCell<Option<String>>,
+    /// The rows were held in place at the last sync: once let go, they're sorted.
+    held: Cell<bool>,
     last_discard: RefCell<Option<PathBuf>>,
     confirm: RefCell<Option<Confirm>>,
     flash: RefCell<Option<(String, &'static str, f64)>>,
@@ -833,6 +837,8 @@ impl App {
             tabs: RefCell::new(vec![]),
             tree_open: RefCell::new(tree_open),
             own_change: Cell::new(false),
+            opened: RefCell::new(None),
+            held: Cell::new(false),
             last_discard: RefCell::new(None),
             confirm: RefCell::new(None),
             flash: RefCell::new(None),
@@ -1383,6 +1389,9 @@ impl App {
     }
 
     fn tick(self: &Rc<Self>) {
+        if self.held.get() && !self.holding() {
+            self.sync(); // let go: sort now, not with the next data
+        }
         // nobody looking (hidden, or another window has focus, as when minimized): the store slows its backstop; looking again refreshes at once
         self.store.set_seen(self.window.is_visible() && self.window.is_active());
         self.scm_tick();
@@ -1505,10 +1514,11 @@ impl App {
                     continue;
                 }
                 let open = !self.collapsed.borrow().contains(&heading);
+                let just_opened = self.opened.borrow().as_ref() == Some(&heading);
                 push_at(Kind::Repo, Section::Sessions, 1, 0, self.project_obj(&root, &members));
                 if open {
                     for (kind, o) in members {
-                        let depth = u8::from(was.under(&row_key(kind, &o)));
+                        let depth = u8::from(just_opened || was.under(&row_key(kind, &o)));
                         push_at(kind, Section::Sessions, 1, depth, o);
                     }
                 }
@@ -1790,6 +1800,9 @@ impl App {
         if item.kind == Kind::Repo {
             // a project folds like a section: remembered in app.json
             self.toggle_collapsed(&item.key);
+            if !is_open {
+                *self.opened.borrow_mut() = Some(item.key.clone());
+            }
         } else if is_open {
             self.tree_open.borrow_mut().remove(&key);
         } else {
@@ -1797,8 +1810,8 @@ impl App {
         }
         if item.kind != Kind::Repo {
             self.save_tree();
+            self.own_change.set(true);
         }
-        self.own_change.set(true);
         *self.pending_key.borrow_mut() = Some(item.key.clone());
         self.sync();
         self.focus_list();
@@ -1864,7 +1877,9 @@ impl App {
         // under the row you clicked, not to the end
         let own = self.own_change.replace(false);
         let frozen = self.holding() && !own;
+        self.held.set(frozen);
         let items = self.build_items(frozen);
+        self.opened.borrow_mut().take();
         let selected = self.selected_key();
         let sel_index = self.list.selected_row().map(|r| r.index()).unwrap_or(0);
         // the rows as they'd look: when that's unchanged, only the small things need updating
@@ -1887,12 +1902,23 @@ impl App {
             let placed = self.placed.borrow();
             let mut order = self.order.borrow_mut();
             order.clear();
+            let mut heading = None; // the project heading above, as (its place, its index here)
             for (i, it) in items.iter().enumerate() {
-                let rank = if frozen && !placed.is_empty() { placed.get(&it.key).map(|p| p.0).unwrap_or(1_000_000 + i) } else { i };
+                let place = placed.get(&it.key).map(|p| p.0 * 10_000);
+                if it.depth == 0 {
+                    heading = place.filter(|_| it.kind == Kind::Repo).map(|p| (p, i));
+                }
+                let rank = if frozen && !placed.is_empty() {
+                    // a project just opened: its rows go between its heading and the next row
+                    place.or(heading.map(|(p, at)| p + i - at)).unwrap_or(1_000_000_000 + i)
+                } else {
+                    i
+                };
                 order.insert(it.key.clone(), (it.section.order(), it.sub, rank));
             }
         }
-        *self.items.borrow_mut() = items.clone();
+        let old = self.items.replace(items.clone());
+        let old_keys: Vec<String> = self.selectable_rows().iter().map(|r| r.widget_name().to_string()).collect();
         self.syncing.set(true);
         let shown_id = self.shown_session();
         let keys: HashSet<&str> = items.iter().map(|i| i.key.as_str()).collect();
@@ -1936,13 +1962,20 @@ impl App {
             }
             i += 1;
         }
-        // the selection follows its item; if that's gone, it stays at the same place
+        // the selection follows its item; if that's gone, it goes to what stands for it, or
+        // to the nearest row that was beside it (the list may just have been sorted)
         let pending = self.pending_key.borrow_mut().take();
         // a heading the app fell back to (nothing else was there yet) gives way to a row
         let selected = selected.filter(|k| !(self.auto_head.get() && k.starts_with("Head:")));
         // "Handoff:ID" means that handoff wherever it's listed: its first row
         let pending = pending.map(|k| self.first_row_for(&k));
-        let want = pending.or(selected).filter(|k| self.rows.borrow().contains_key(k));
+        let here = |k: &String| self.rows.borrow().contains_key(k);
+        let find = |k: String| Some(k.clone()).filter(here).or_else(|| self.stand_in(&k, &old, &items).filter(here));
+        let beside = |k: &String| {
+            let at = old_keys.iter().position(|o| o == k)?;
+            old_keys[at + 1..].iter().chain(old_keys[..at].iter().rev()).find(|o| here(o) && !o.starts_with("Head:")).cloned()
+        };
+        let want = pending.and_then(find).or_else(|| selected.clone().and_then(find)).or_else(|| selected.as_ref().and_then(beside));
         match want {
             Some(k) => {
                 let row = self.rows.borrow()[&k].row.clone();
@@ -1957,6 +1990,18 @@ impl App {
         self.show_usage();
         self.show_message();
         self.refresh_details();
+    }
+
+    /// What to select for a row that left the list while its project is still there: for a
+    /// heading, the project's remaining session; for a session, the folded heading it's under.
+    fn stand_in(&self, key: &str, old: &[Item], new: &[Item]) -> Option<String> {
+        let project = |it: &Item| self.project_of(&Self::member_cwd(it.kind, &it.obj));
+        let running = |it: &&Item| it.section == Section::Sessions && matches!(it.kind, Kind::Session | Kind::Lost);
+        if let Some(root) = key.strip_prefix("Repo:") {
+            return new.iter().filter(running).find(|it| project(it) == root).map(|it| it.key.clone());
+        }
+        let heading = format!("Repo:{}", project(old.iter().filter(running).find(|it| it.key == key)?));
+        self.collapsed.borrow().contains(&heading).then_some(heading)
     }
 
     /// Select the selectable row at or nearest after `index` (or before, at the end).
@@ -2039,21 +2084,16 @@ impl App {
 
     /// `a`: select the next session waiting for you (after the selected one, round to the
     /// first): those that need you, then those where it's your turn. A folded project
-    /// opens on the way to one inside it. It also sorts the list, as you asked for the top.
+    /// opens on the way to one inside it.
     fn select_next_waiting(self: &Rc<Self>) {
         self.cancel_confirm();
-        if self.stack.visible_child_name().as_deref() != Some("list") {
-            self.back_to_list();
-        }
-        if self.view.get() != View::Sessions {
-            self.set_view(View::Sessions);
-        }
         // in the order the list has them, folded or not
         let (_, mine, standby, _, _, _) = self.snap_lists();
         let mut waiting: Vec<(usize, String, Option<String>)> = vec![];
         for (root, members) in self.by_project(mine, standby) {
-            // (a project with one session has no heading, so nothing to open)
-            let heading = (members.len() > 1).then(|| format!("Repo:{root}"));
+            // (a project with one session has no heading, unless it's held in place)
+            let heading = format!("Repo:{root}");
+            let heading = (members.len() > 1 || self.rows.borrow().contains_key(&heading)).then_some(heading);
             for (kind, o) in members {
                 let u = urgency(Self::member_state(kind, &o));
                 if u < REST {
@@ -2066,13 +2106,19 @@ impl App {
             self.say("no session is waiting for you", "info");
             return;
         }
+        if self.stack.visible_child_name().as_deref() != Some("list") {
+            self.back_to_list();
+        }
+        if self.view.get() != View::Sessions {
+            self.set_view(View::Sessions);
+        }
         let cur = self.selected_key().and_then(|k| waiting.iter().position(|w| w.1 == k));
         let (_, key, project) = &waiting[cur.map(|c| (c + 1) % waiting.len()).unwrap_or(0)];
         if let Some(p) = project.as_ref().filter(|p| self.collapsed.borrow().contains(*p)) {
             self.toggle_collapsed(p);
+            *self.opened.borrow_mut() = Some(p.clone());
         }
         self.auto_head.set(false);
-        self.own_change.set(true);
         *self.pending_key.borrow_mut() = Some(key.clone());
         self.sync();
         self.focus_list();
@@ -5409,7 +5455,7 @@ fn help_page() -> (gtk::Widget, gtk::Widget) {
         ("Enter / click", "on a project: open / close"),
         ("", "What needs you comes first, then your turn, then the rest. Rows keep their places while the pointer is over them."),
         ("a", "next session waiting for you"),
-        ("n", "on a project, or a row that names one: new session there"),
+        ("n", "on a project, or a running session that names it: new session there"),
         ("x", "close: off the list, conversation kept"),
         ("p", "pause: moves it to Paused"),
         ("#", "HANDOFFS"),
