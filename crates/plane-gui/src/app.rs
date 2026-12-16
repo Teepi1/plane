@@ -23,7 +23,7 @@ use vte::prelude::*;
 
 use crate::editor::{self, Editor};
 use crate::store::{Snap, Store};
-use crate::text::{ago, fmt_reset, now, short_needs, tilde};
+use crate::text::{self, ago, now, short_needs, tilde};
 use crate::{icons, term, theme};
 use plane_core::files;
 use plane_core::folders::{self, Node};
@@ -265,8 +265,9 @@ pub struct App {
     help: gtk::Widget,
     /// Sections and Files groups folded by hand (remembered in app.json).
     collapsed: RefCell<HashSet<String>>,
-    usage_rows: Vec<(gtk::ProgressBar, gtk::Label, gtk::Label)>,
-    usage_note: gtk::Label,
+    /// The usage line: "5h 62% · wk 31%", its details in the tooltip.
+    usage: gtk::Box,
+    usage_shown: RefCell<text::Usage>,
     stack: gtk::Stack,
     scroller: gtk::ScrolledWindow,
     list: gtk::ListBox,
@@ -506,31 +507,9 @@ impl App {
         keys_btn.set_focus_on_click(false);
         keys_btn.set_valign(gtk::Align::Center);
         clickable(&keys_btn);
-        // one grid, so both bars share a width, as in the kitty sidebar
-        let usage = gtk::Grid::new();
-        usage.add_css_class("usage-row");
-        usage.set_column_spacing(8);
-        usage.set_row_spacing(2);
-        let mut usage_rows = vec![];
-        for (y, name) in ["5h", "wk"].into_iter().enumerate() {
-            let l = label(name, &["label"]);
-            let bar = gtk::ProgressBar::new();
-            bar.add_css_class("usage");
-            bar.set_hexpand(true);
-            bar.set_valign(gtk::Align::Center);
-            let pct = label("", &["strong"]);
-            pct.set_width_chars(4);
-            pct.set_xalign(1.0);
-            let reset = label("", &["dim"]);
-            reset.set_ellipsize(pango::EllipsizeMode::End);
-            usage.attach(&l, 0, y as i32, 1, 1);
-            usage.attach(&bar, 1, y as i32, 1, 1);
-            usage.attach(&pct, 2, y as i32, 1, 1);
-            usage.attach(&reset, 3, y as i32, 1, 1);
-            usage_rows.push((bar, pct, reset));
-        }
-        let usage_note = label("", &["dim", "usage-row"]);
-        usage_note.set_visible(false);
+        let usage = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        usage.add_css_class("usage");
+        usage.set_hexpand(true);
 
         // the nav, as in Claude's sidebar: + New session, then what the list shows, and Files
         let (nav_box, nav) = nav::build();
@@ -693,11 +672,7 @@ impl App {
         // at the bottom, where Claude shows your account: how much of your plan's limits is used
         let foot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         foot.add_css_class("sidebar-foot");
-        let numbers = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        numbers.set_hexpand(true);
-        numbers.append(&usage);
-        numbers.append(&usage_note);
-        foot.append(&numbers);
+        foot.append(&usage);
         foot.append(&keys_btn);
         sidebar.append(&foot);
 
@@ -798,8 +773,8 @@ impl App {
             auto_head: Cell::new(false),
             help,
             collapsed: RefCell::new(load_collapsed()),
-            usage_rows,
-            usage_note,
+            usage,
+            usage_shown: RefCell::default(),
             stack,
             scroller,
             list,
@@ -1002,9 +977,12 @@ impl App {
                 }
             } else if let Some(spec) = name.strip_prefix("where-row:") {
                 // where-row:KEY=OUTFILE: the middle of the first row whose key starts with KEY
+                // (or of the usage line, for "usage")
                 let (key, out) = spec.split_once('=').unwrap_or((spec, "/dev/null"));
                 let mut rows = (0..).map_while(|i| app.list.row_at_index(i));
-                if let Some(b) = rows.find(|r| r.widget_name().starts_with(key)).and_then(|r| r.compute_bounds(&app.window)) {
+                let row = rows.find(|r| r.widget_name().starts_with(key)).map(|r| r.upcast::<gtk::Widget>());
+                let at = if key == "usage" { Some(app.usage.clone().upcast()) } else { row };
+                if let Some(b) = at.and_then(|w| w.compute_bounds(&app.window)) {
                     let _ = std::fs::write(out, format!("{} {}\n", b.x() + b.width() / 2.0, b.y() + b.height() / 2.0));
                 }
             } else if let Some(p) = name.strip_prefix("touch:") {
@@ -2147,30 +2125,23 @@ impl App {
     }
 
     fn show_usage(&self) {
-        let usage = self.snap.borrow().usage.clone();
-        for ((bar, pct, reset), key) in self.usage_rows.iter().zip(["five_hour", "seven_day"]) {
-            let w = pget(&usage, key);
-            if !w.is_object() {
-                bar.set_visible(false);
-                pct.set_text("no data yet");
-                set_tone(pct, "dim");
-                reset.set_text("");
-                continue;
-            }
-            let p = num(pget(w, "pct"));
-            let tone = if p < 50.0 { "ok" } else if p < 80.0 { "warn" } else { "bad" };
-            bar.set_visible(true);
-            bar.set_fraction((p / 100.0).clamp(0.0, 1.0));
-            set_tone(bar, tone);
-            pct.set_text(&format!("{p:.0}%"));
-            set_tone(pct, tone);
-            let r = fmt_reset(pget(w, "resetsAt"));
-            reset.set_text(&if r.is_empty() { String::new() } else { format!("resets {r}") });
+        let usage = text::usage(&self.snap.borrow().usage);
+        if *self.usage_shown.borrow() == usage {
+            return; // an open tooltip stays as it is
         }
-        let updated = num(pget(&usage, "updatedAt"));
-        let stale = updated > 0.0 && now() - updated > 900.0;
-        self.usage_note.set_text(&if stale { format!("usage as of {}", ago(updated)) } else { String::new() });
-        self.usage_note.set_visible(stale);
+        while let Some(w) = self.usage.first_child() {
+            self.usage.remove(&w);
+        }
+        for (words, tone) in &usage.line {
+            let l = label(words, &[tone, if *tone == "dim" { "word" } else { "pct" }]);
+            if words.ends_with("yet") {
+                l.set_ellipsize(pango::EllipsizeMode::End); // in a narrow sidebar the numbers keep their room
+            }
+            self.usage.append(&l);
+        }
+        self.usage.set_tooltip_text(Some(&usage.details));
+        self.usage.update_property(&[gtk::accessible::Property::Label(&usage.details)]);
+        *self.usage_shown.borrow_mut() = usage;
     }
 
     fn detail_lines(&self, item: &Item) -> DetailLines {

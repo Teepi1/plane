@@ -55,13 +55,8 @@ window.plane { background: transparent; }
 .bad { color: @plane_bad; }
 .accent { color: @plane_accent; }
 .strong { font-weight: bold; }
-.usage-row { padding: 1px 12px; }
-.usage-row .label { font-weight: bold; min-width: 22px; }
-progressbar.usage, progressbar.usage.horizontal > trough, progressbar.usage.horizontal > trough > progress { min-width: 30px; }
-progressbar.usage trough { margin: 0; min-height: 6px; background: alpha(@plane_dim, 0.22); border-radius: 3px; border: none; }
-progressbar.usage progress { margin: 0; min-width: 0; min-height: 6px; border-radius: 3px; background: @plane_ok; border: none; }
-progressbar.usage.warn progress { background: @plane_warn; }
-progressbar.usage.bad progress { background: @plane_bad; }
+.usage { padding: 1px 12px; }
+.usage .pct { font-weight: bold; }
 scrolledwindow.list, list.sessions { background: transparent; }
 /* the list, as Claude's sidebar: plain rows with a rounded tint, grey headings with their
    arrow after the name, a status icon at the right */

@@ -28,7 +28,7 @@ one window:
   handoff prompt into Plane's queue. Start it when you're ready.
 - **Recover from crashes and reboots.** Sessions cut off mid-work are listed so you can
   resume them in one step, and you get a reminder at login.
-- **Watch your usage.** Bars for the 5-hour and weekly limits, with reset times.
+- **Watch your usage.** How much of the 5-hour and weekly limits is used, with reset times.
 - **Keep projects in step with GitHub.** A Source Control list, like VS Code's: each
   project's branch, what's waiting to pull (↓) and push (↑), and sync in one key.
 

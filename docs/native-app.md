@@ -95,7 +95,10 @@ right, as in the Claude desktop app.
 - **Title bar:** over the tabs, the open tab's name and **⋯**, a menu with your other open
   tabs, *Show the terminal* (or the chat), *Show its files*, *Pause the session* and
   *Close this tab*. The button on its right shows and folds the panel.
-- **Sidebar bottom:** your plan's usage (5-hour and weekly) and **?**, which lists the keys.
+- **Sidebar bottom:** your plan's usage on one line ("5h 62% · wk 31%"), green, yellow
+  from 50% and red from 80%. Rest the pointer on it for the reset times and when the
+  numbers are from; past 15 minutes the line also says how old they are. **?** beside it
+  lists the keys.
 
 The top of the sidebar is a nav, laid out like the Claude desktop app's:
 
