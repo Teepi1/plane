@@ -8,6 +8,8 @@
   plane focus left|right|up|down  move focus between Plane's panes (Super+arrows)
   plane handoff add --title T     queue a handoff prompt read from stdin (--folder F files it)
   plane handoff folders           list this project's handoff folders
+plane handoff list [--all]      list queued handoffs with their ids
+plane handoff discard ID...     discard queued handoffs (kept 14 days)
   plane statusline                Claude Code statusLine command; records usage, model, effort
   plane track start|prompt|end    Claude Code hook: keep the ledger of running sessions
   plane recover                   at login: notify about interrupted sessions + handoffs
@@ -418,6 +420,35 @@ def cmd_handoff_folders(args):
     cwd = repo_root(os.path.abspath(args.cwd or os.getcwd()))
     for name in project_folders(cwd):
         print(name)
+
+
+def queued_handoffs(cwd=None):
+    """(file, handoff) for each queued handoff, oldest first; only `cwd`'s project if given."""
+    for f in sorted(HANDOFFS.glob("*.json")):
+        h = read_json(f)
+        if h and (cwd is None or h.get("cwd") == cwd):
+            yield f, h
+
+
+def cmd_handoff_list(args):
+    cwd = None if args.all else repo_root(os.path.abspath(args.cwd or os.getcwd()))
+    for f, h in queued_handoffs(cwd):
+        project = f"{Path(h.get('cwd', '')).name}\t" if args.all else ""
+        print(f"{f.stem}\t{project}{h.get('title', '')}")
+
+
+def cmd_handoff_discard(args):
+    """Same move as discarding in the app: into discarded/, kept DISCARD_KEEP_DAYS from now."""
+    queued = {f.stem: (f, h) for f, h in queued_handoffs()}
+    missing = [i for i in args.id if i not in queued]
+    if missing:  # all or nothing, so a typo doesn't leave half the list done
+        sys.exit(f"plane: no queued handoff with id {', '.join(missing)} (see: plane handoff list --all)")
+    DISCARDED.mkdir(parents=True, exist_ok=True)
+    for i in dict.fromkeys(args.id):
+        f, h = queued[i]
+        os.replace(f, DISCARDED / f.name)
+        os.utime(DISCARDED / f.name)
+        print(f"Discarded '{h.get('title', '')}'. Kept {DISCARD_KEEP_DAYS} days in {DISCARDED}.")
 
 
 # ---------------------------------------------------------------- session ledger
@@ -2606,6 +2637,13 @@ def main():
     fl = ho.add_parser("folders", help="list a project's handoff folders")
     fl.add_argument("--cwd")
     fl.set_defaults(fn=cmd_handoff_folders)
+    ls = ho.add_parser("list", help="list queued handoffs: id, then title")
+    ls.add_argument("--cwd")
+    ls.add_argument("--all", action="store_true", help="every project, with its name")
+    ls.set_defaults(fn=cmd_handoff_list)
+    di = ho.add_parser("discard", help="discard queued handoffs by id (kept 14 days)")
+    di.add_argument("id", nargs="+")
+    di.set_defaults(fn=cmd_handoff_discard)
     args = ap.parse_args()
     (getattr(args, "fn", None) or cmd_open)(args)
 
