@@ -100,7 +100,7 @@ pub(super) struct Panel {
     pub outer: gtk::Box,
     /// Where `root` sits when it isn't popped out.
     slot: gtk::Box,
-    root: gtk::Box,
+    pub(super) root: gtk::Box,
     /// The header's arrow back to the overview, in a view it opened.
     back_btn: gtk::Button,
     title: gtk::Label,

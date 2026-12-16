@@ -198,7 +198,7 @@ popover.row-details > arrow { background: @plane_bg_alt; border: 1px solid alpha
 .message { padding: 2px 12px; min-height: 22px; }
 .confirm { padding: 4px 12px; }
 .confirm .question { color: @plane_warn; font-weight: bold; }
-.hints { padding: 2px 12px 8px 12px; color: @plane_dim; }
+.hints { padding: 4px 12px 2px 12px; font-size: 0.92em; color: @plane_dim; }
 .page { padding: 8px 12px; }
 .page .step { font-size: 0.85em; letter-spacing: 1px; color: @plane_dim; }
 .page .ask { color: @plane_accent; font-weight: bold; font-size: 1.05em; }
@@ -337,7 +337,6 @@ textview.editor border.left gutter { padding-right: 6px; }
 .files-page .count { font-size: 0.85em; font-weight: bold; color: @plane_fg; background: alpha(@plane_dim, 0.22); border-radius: 9px; padding: 0 7px; }
 .files-page .note { color: @plane_dim; font-size: 0.9em; }
 .files-page .ignored { color: @plane_dim; }
-.files-page .hints { padding: 4px 2px 0 2px; }
 popover.files-pop contents, popover.name-pop contents { background: @plane_bg_alt; color: @plane_fg; padding: 6px; }
 popover.files-pop list { background: transparent; }
 popover.files-pop list row { min-height: 30px; padding: 2px 8px; border-radius: 5px; color: @plane_fg; }

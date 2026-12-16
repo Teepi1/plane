@@ -644,6 +644,12 @@ impl Editor {
         self.buffer.is_modified()
     }
 
+    /// For the keys line: typing in the find box, the find bar is open, the file itself shows.
+    pub fn keys_state(&self) -> (bool, bool, bool) {
+        let finding = self.find_entry.root().and_then(|r| r.focus()).is_some_and(|f| f.is_ancestor(&self.find_entry));
+        (finding, self.find_bar.is_visible(), self.stack.visible_child_name().as_deref() == Some("edit"))
+    }
+
     pub fn file_name(&self) -> String {
         self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
     }
