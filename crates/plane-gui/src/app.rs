@@ -1469,7 +1469,13 @@ impl App {
     fn snap_lists(&self) -> (Vec<Value>, Vec<Value>, Vec<Value>, Vec<Value>, Vec<Value>, Vec<Value>) {
         let snap = self.snap.borrow();
         let lost: Vec<Value> = snap.lost.iter().filter(|r| pget(r, "cause") != "standby").cloned().collect();
-        let standby: Vec<Value> = snap.lost.iter().filter(|r| pget(r, "cause") == "standby").cloned().collect();
+        let mut standby: Vec<Value> = snap.lost.iter().filter(|r| pget(r, "cause") == "standby").cloned().collect();
+        for r in &mut standby {
+            // its job has a row of its own too (paused): they can't share a key
+            if snap.sessions.iter().any(|s| pget(s, "id") == pget(r, "jobId")) {
+                r["_listed"] = true.into();
+            }
+        }
         let mine: Vec<Value> = snap.sessions.iter().filter(|s| truthy(pget(s, "bg")) && !truthy(pget(s, "stopped"))).cloned().collect();
         let paused: Vec<Value> = snap.sessions.iter().filter(|s| truthy(pget(s, "bg")) && truthy(pget(s, "stopped"))).cloned().collect();
         let windows: Vec<Value> = snap.sessions.iter().filter(|s| !truthy(pget(s, "bg"))).cloned().collect();
@@ -1992,16 +1998,38 @@ impl App {
         self.refresh_details();
     }
 
-    /// What to select for a row that left the list while its project is still there: for a
-    /// heading, the project's remaining session; for a session, the folded heading it's under.
+    /// What to select for a row that left the list, so that a key like `p` can't land on an
+    /// unrelated session: for a heading, the project's remaining session; for a session, the
+    /// folded heading it's under, or the nearest one left in its project, or the folded Paused.
     fn stand_in(&self, key: &str, old: &[Item], new: &[Item]) -> Option<String> {
         let project = |it: &Item| self.project_of(&Self::member_cwd(it.kind, &it.obj));
         let running = |it: &&Item| it.section == Section::Sessions && matches!(it.kind, Kind::Session | Kind::Lost);
         if let Some(root) = key.strip_prefix("Repo:") {
             return new.iter().filter(running).find(|it| project(it) == root).map(|it| it.key.clone());
         }
-        let heading = format!("Repo:{}", project(old.iter().filter(running).find(|it| it.key == key)?));
-        self.collapsed.borrow().contains(&heading).then_some(heading)
+        let (_, mine, standby, paused, _, _) = self.snap_lists();
+        let was: Vec<&Item> = old.iter().filter(running).collect();
+        let at = was.iter().position(|it| it.key == key);
+        let root = match at {
+            Some(at) => project(was[at]),
+            // (coming back from another view, the rows before this were that view's)
+            None => {
+                let mut all = mine.iter().map(|o| (Kind::Session, o)).chain(standby.iter().map(|o| (Kind::Lost, o)));
+                let (kind, o) = all.find(|(kind, o)| row_key(*kind, o) == key)?;
+                self.project_of(&Self::member_cwd(kind, o))
+            }
+        };
+        let heading = format!("Repo:{root}");
+        if self.collapsed.borrow().contains(&heading) && new.iter().any(|it| it.key == heading) {
+            return Some(heading);
+        }
+        let left = |it: &&&Item| project(it) == root && new.iter().filter(running).any(|n| n.key == it.key);
+        let at = at?;
+        if let Some(it) = was[at + 1..].iter().find(left).or_else(|| was[..at].iter().rev().find(left)) {
+            return Some(it.key.clone());
+        }
+        let folded = format!("Head:{:?}", Section::Paused);
+        paused.iter().any(|o| row_key(Kind::Session, o) == key).then_some(folded)
     }
 
     /// Select the selectable row at or nearest after `index` (or before, at the end).
@@ -2089,11 +2117,9 @@ impl App {
         self.cancel_confirm();
         // in the order the list has them, folded or not
         let (_, mine, standby, _, _, _) = self.snap_lists();
-        let mut waiting: Vec<(usize, String, Option<String>)> = vec![];
+        let mut waiting: Vec<(usize, String, String)> = vec![];
         for (root, members) in self.by_project(mine, standby) {
-            // (a project with one session has no heading, unless it's held in place)
             let heading = format!("Repo:{root}");
-            let heading = (members.len() > 1 || self.rows.borrow().contains_key(&heading)).then_some(heading);
             for (kind, o) in members {
                 let u = urgency(Self::member_state(kind, &o));
                 if u < REST {
@@ -2114,7 +2140,10 @@ impl App {
         }
         let cur = self.selected_key().and_then(|k| waiting.iter().position(|w| w.1 == k));
         let (_, key, project) = &waiting[cur.map(|c| (c + 1) % waiting.len()).unwrap_or(0)];
-        if let Some(p) = project.as_ref().filter(|p| self.collapsed.borrow().contains(*p)) {
+        // (a saved fold that hides nothing now, its project having no heading, stays saved)
+        let hidden = !self.rows.borrow().contains_key(key) && self.collapsed.borrow().contains(project);
+        if hidden {
+            let p = project;
             self.toggle_collapsed(p);
             *self.opened.borrow_mut() = Some(p.clone());
         }
@@ -5426,6 +5455,10 @@ fn kitty_plane_shows() -> Option<String> {
 /// A row's name in the list: its kind and what it stands for.
 fn row_key(kind: Kind, o: &Value) -> String {
     let id = match kind {
+        // put on standby, or live again: still the same row, so it keeps its place and the selection
+        Kind::Lost if pget(o, "cause") == "standby" && truthy(pget(o, "jobId")) && !truthy(pget(o, "_listed")) => {
+            return format!("Session:{}", py_str(pget(o, "jobId")));
+        }
         Kind::Lost => py_str(pget(o, "sessionId")),
         // one handoff can be listed in several folders: a row for each place
         Kind::Handoff if o.get("_place").is_some() => format!("{}\n{}", py_str(pget(o, "id")), py_str(pget(o, "_place"))),

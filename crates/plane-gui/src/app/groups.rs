@@ -244,6 +244,15 @@ mod tests {
     }
 
     #[test]
+    fn a_session_on_standby_keeps_its_row() {
+        let key = |kind, o: Value| super::super::row_key(kind, &o);
+        let live = key(Kind::Session, json!({"id": "ab"}));
+        assert_eq!(key(Kind::Lost, json!({"cause": "standby", "jobId": "ab", "sessionId": "s"})), live);
+        assert_eq!(key(Kind::Lost, json!({"cause": "reboot", "jobId": "ab", "sessionId": "s"})), "Lost:s");
+        assert_eq!(key(Kind::Lost, json!({"cause": "standby", "jobId": "ab", "sessionId": "s", "_listed": true})), "Lost:s");
+    }
+
+    #[test]
     fn the_first_rows_arent_held() {
         assert!(Shown::of(&[item("Note:Sessions", Kind::Note, 0)], true).heads("Repo:/a", 2));
     }

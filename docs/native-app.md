@@ -127,6 +127,10 @@ crash above them, Paused and In other windows below.
 - **Rows don't move under the pointer.** While it's over the list, every row keeps its
   place and only the icons change; the list sorts itself when the pointer leaves. After a
   key or a click there, it also waits 10 seconds, or until you go to a tab.
+  (A crash is the exception: *Cut off by a crash* appears at the top at once.)
+- **The selection stays with its project.** When the selected session leaves the list, the
+  nearest one left in its project is selected. With none left, pausing selects the folded
+  *Paused* heading, so a second `p` can't pause another project's session.
 - **Projects:** click a project (or press ← / →) to fold it; folded projects are
   remembered. A folded one shows the icon of the most urgent session waiting inside.
 - **One session in a project:** no heading; the session's row ends with the project's name.
