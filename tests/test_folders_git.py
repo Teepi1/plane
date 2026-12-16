@@ -249,6 +249,41 @@ def test_repos_loop_survives_a_bad_pass():
     assert t.is_alive() and len(calls) >= 2, calls
 
 
+def test_handoff_list_and_discard_from_the_command_line():
+    import contextlib
+    import io
+    import json
+    from types import SimpleNamespace as NS
+    P.HANDOFFS.mkdir(parents=True, exist_ok=True)
+    for f in P.HANDOFFS.glob("*.json"):
+        f.unlink()
+    for hid, cwd in (("1-a", FARM), ("2-b", FARM), ("3-c", SITE)):
+        (P.HANDOFFS / f"{hid}.json").write_text(json.dumps({"id": hid, "title": hid.upper(), "cwd": cwd}))
+
+    def run(fn, **kw):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            fn(NS(**kw))
+        return out.getvalue()
+
+    assert run(P.cmd_handoff_list, all=False, cwd=SITE) == "3-c\t3-C\n"
+    assert run(P.cmd_handoff_list, all=True, cwd=None).count("\n") == 3
+
+    try:  # one unknown id: nothing is moved
+        run(P.cmd_handoff_discard, id=["1-a", "../nope"])
+        raise AssertionError("unknown id accepted")
+    except SystemExit as e:
+        assert "../nope" in str(e)
+    assert (P.HANDOFFS / "1-a.json").exists()
+
+    old = time.time() - 30 * 86400
+    os.utime(P.HANDOFFS / "1-a.json", (old, old))
+    assert "Discarded '1-A'" in run(P.cmd_handoff_discard, id=["1-a", "1-a"])
+    assert not (P.HANDOFFS / "1-a.json").exists() and (P.HANDOFFS / "2-b.json").exists()
+    P.purge_discarded()  # the 14 days count from the discard, not from when it was queued
+    assert (P.DISCARDED / "1-a.json").exists()
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
