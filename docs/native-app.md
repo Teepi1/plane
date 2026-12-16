@@ -413,6 +413,7 @@ in a throwaway runtime folder, so the app on your screen is never touched:
 | `tools/files_ops_check.sh DIR` | New, rename, trash, the live tree, find a file. |
 | `tools/hover_check.sh DIR` | A real pointer resting on a row of each kind: pictures of the tooltips (headless Chrome). |
 | `tools/hold_check.sh DIR` | Rows stay put under a real pointer while sessions come, go and change state, and sort when it leaves (headless Chrome). |
+| `tools/select_check.sh DIR` | The selection stays with its session, or its project, when rows leave the list, so `p` never pauses another project's session (real keys, no browser). |
 | `tools/click_check.sh DIR` | A real mouse click on a path in a session tab (headless Chrome). |
 | `tools/edit_check.sh DIR` | `plane-next edit`, with the app running and without. |
 | `tools/actions_check.py` | Each sidebar action against the Python version. |
