@@ -5453,7 +5453,7 @@ fn help_page() -> (gtk::Widget, gtk::Widget) {
         ("#", "SESSIONS"),
         ("", "Running sessions are grouped by project; a worktree sits under its repository."),
         ("Enter / click", "on a project: open / close"),
-        ("", "What needs you comes first, then your turn, then the rest. Rows keep their places while the pointer is over them."),
+        ("", "What needs you comes first, then your turn, then the rest. Rows keep their places while the pointer is over them, and for 10 seconds after you use a key or click there."),
         ("a", "next session waiting for you"),
         ("n", "on a project, or a running session that names it: new session there"),
         ("x", "close: off the list, conversation kept"),
