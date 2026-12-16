@@ -10,7 +10,7 @@
 //! does the same over the web (planeweb.py); plane-core's `chat` and `prompt` are its readers.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -31,12 +31,181 @@ use crate::text::now;
 const REFRESH_MS: u64 = 700;
 /// The conversation's widest (px); wider windows center it, as the desktop app does.
 const MAX_WIDTH: i32 = 860;
+/// A table's text beside the conversation's.
+const TABLE_SCALE: f64 = 0.9;
 /// Within this of the end, the view follows new messages (px).
 const STICK_PX: f64 = 120.0;
 /// Lines of a tool's output shown when its line is opened.
 const OUT_LINES: usize = 14;
 /// A message not seen in the transcript after this long stops showing as sending (s).
 const PENDING_SECS: f64 = 120.0;
+
+/// The space each side of the conversation in a chat `width` wide.
+fn side_margin(width: i32) -> i32 {
+    ((width - MAX_WIDTH) / 2).max(20)
+}
+
+/// How a line of a table looks.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum TableLine {
+    Head,
+    Rule,
+    Row,
+}
+
+/// The narrowest a table's column gets; with less room its rows are listed instead.
+const MIN_COLUMN: usize = 10;
+
+/// How many columns a character takes in monospace text, on its own.
+fn char_cols(c: char) -> usize {
+    match c as u32 {
+        0x300..=0x36f | 0x200b..=0x200f | 0x2060 | 0x20e3 | 0xfe00..=0xfe0f => 0,
+        0x1100..=0x115f | 0x2e80..=0xa4cf | 0xac00..=0xd7a3 | 0xf900..=0xfaff | 0xfe30..=0xfe6f | 0xff00..=0xff60 | 0xffe0..=0xffe6 => 2,
+        0x231a..=0x231b | 0x23e9..=0x23f3 | 0x25fd..=0x25fe | 0x2614..=0x2615 | 0x2648..=0x2653 | 0x267f | 0x2693 | 0x26a1 | 0x26aa..=0x26ab => 2,
+        0x26bd..=0x26be | 0x26c4..=0x26c5 | 0x26ce | 0x26d4 | 0x26ea | 0x26f2..=0x26f3 | 0x26f5 | 0x26fa | 0x26fd | 0x270a..=0x270b | 0x2728 => 2,
+        0x2705 | 0x274c | 0x274e | 0x2753..=0x2757 | 0x2795..=0x2797 | 0x2b1b..=0x2b1c | 0x2b50 | 0x2b55 => 2,
+        0x1f300..=0x1faff | 0x20000..=0x3fffd => 2,
+        _ => 1,
+    }
+}
+
+fn text_cols(s: &str) -> usize {
+    let mut last = 0;
+    s.chars()
+        .map(|c| {
+            // U+FE0F turns a one-column sign (⚠) into a picture, two wide
+            let cols = if c == '\u{fe0f}' { usize::from(last == 1) } else { char_cols(c) };
+            last = if c == '\u{fe0f}' { 0 } else { cols };
+            cols
+        })
+        .sum()
+}
+
+/// `text` in lines at most `width` columns: between words, and inside one only when it's
+/// longer than a line. Always at least one line.
+fn wrap_cols(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(2);
+    let mut lines = vec![];
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        let gap = usize::from(!line.is_empty());
+        if text_cols(&line) + gap + text_cols(word) <= width {
+            if gap == 1 {
+                line.push(' ');
+            }
+            line.push_str(word);
+            continue;
+        }
+        if !line.is_empty() {
+            lines.push(std::mem::take(&mut line));
+        }
+        let mut chars = word.chars().peekable();
+        while let Some(c) = chars.next() {
+            let mut sign = c.to_string();
+            sign.extend(chars.next_if_eq(&'\u{fe0f}')); // stays with the character it changes
+            if text_cols(&line) + text_cols(&sign) > width {
+                lines.push(std::mem::take(&mut line));
+            }
+            line.push_str(&sign);
+        }
+    }
+    if !line.is_empty() || lines.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
+/// A table's lines, none wider than `room` columns. As it is when it fits; else long cells
+/// wrap inside their columns; and when that would leave columns too narrow to read, each
+/// row is listed as "heading: value" lines.
+fn lay_table(rows: &[Vec<String>], room: usize) -> Vec<(TableLine, String)> {
+    let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
+    if cols == 0 {
+        return vec![];
+    }
+    let cell = |row: &[String], c: usize| row.get(c).map(|s| s.split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default();
+    let natural: Vec<usize> = (0..cols).map(|c| rows.iter().map(|r| text_cols(&cell(r, c))).max().unwrap_or(0)).collect();
+    let total: usize = natural.iter().sum();
+    let pad = if total + 5 * (cols - 1) <= room { 2 } else { 1 };
+    let budget = room.saturating_sub((2 * pad + 1) * (cols - 1));
+    // the widest columns give way first, all to the same width
+    let mut widths = natural.clone();
+    if total > budget {
+        let used = |cap: usize| natural.iter().map(|w| (*w).min(cap)).sum::<usize>();
+        let cap = (0..=budget).rev().find(|cap| used(*cap) <= budget).unwrap_or(0);
+        if cap < MIN_COLUMN {
+            return list_table(rows, cols, room, &cell);
+        }
+        let mut spare = budget - used(cap);
+        for (w, full) in widths.iter_mut().zip(&natural) {
+            *w = (*full).min(cap);
+            if *full > cap && spare > 0 {
+                *w += 1;
+                spare -= 1;
+            }
+        }
+    }
+    let wrapped: Vec<Vec<Vec<String>>> = rows.iter().map(|r| (0..cols).map(|c| wrap_cols(&cell(r, c), widths[c])).collect()).collect();
+    // once a row takes several lines, rules tell the rows apart
+    let ruled = wrapped.iter().skip(1).flatten().any(|lines| lines.len() > 1);
+    let side = " ".repeat(pad);
+    let rule = widths.iter().map(|w| "─".repeat(*w)).collect::<Vec<_>>().join(&format!("{0}┼{0}", "─".repeat(pad)));
+    let mut out = vec![];
+    for (k, cells) in wrapped.iter().enumerate() {
+        if k == 1 || (k > 1 && ruled) {
+            out.push((TableLine::Rule, rule.clone()));
+        }
+        for i in 0..cells.iter().map(Vec::len).max().unwrap_or(0) {
+            let line: Vec<String> = cells
+                .iter()
+                .zip(&widths)
+                .map(|(lines, w)| {
+                    let s = lines.get(i).map_or("", String::as_str);
+                    format!("{s}{}", " ".repeat(w.saturating_sub(text_cols(s))))
+                })
+                .collect();
+            let look = if k == 0 { TableLine::Head } else { TableLine::Row };
+            out.push((look, line.join(&format!("{side}│{side}")).trim_end().to_owned()));
+        }
+    }
+    if rows.len() == 1 {
+        out.push((TableLine::Rule, rule));
+    }
+    out
+}
+
+/// A table too wide for columns: each row's first cell in bold, then its other cells, each
+/// after its column's heading. An empty cell shows its heading alone.
+fn list_table(rows: &[Vec<String>], cols: usize, room: usize, cell: &dyn Fn(&[String], usize) -> String) -> Vec<(TableLine, String)> {
+    let head = &rows[0];
+    let mut out = vec![];
+    if rows.len() == 1 {
+        for c in 0..cols {
+            out.extend(wrap_cols(&cell(head, c), room).into_iter().map(|l| (TableLine::Head, l)));
+        }
+        return out;
+    }
+    for (k, row) in rows.iter().skip(1).enumerate() {
+        if k > 0 {
+            out.push((TableLine::Rule, "─".repeat(room.min(24))));
+        }
+        for c in 0..cols {
+            let (name, value) = (cell(head, c), cell(row, c));
+            let text = match (name.is_empty(), value.is_empty()) {
+                (true, true) => continue,
+                (true, false) => value,
+                (false, true) => format!("{name}:"),
+                (false, false) => format!("{name}: {value}"),
+            };
+            if c == 0 {
+                out.extend(wrap_cols(&text, room).into_iter().map(|l| (TableLine::Head, l)));
+                continue;
+            }
+            out.extend(wrap_cols(&text, room.saturating_sub(2)).into_iter().map(|l| (TableLine::Row, format!("  {l}"))));
+        }
+    }
+    out
+}
 
 /// What a click on marked text does.
 enum Target {
@@ -49,6 +218,8 @@ enum Target {
 thread_local! {
     /// The chat's text size, shared by every chat: Ctrl + / Ctrl − / Ctrl 0.
     static ZOOM: RefCell<Option<(gtk::CssProvider, f64)>> = const { RefCell::new(None) };
+    /// Every open chat: another text size lays their tables out again.
+    static CHATS: RefCell<Vec<Weak<ChatView>>> = const { RefCell::new(vec![]) };
 }
 
 fn zoom() -> f64 {
@@ -79,6 +250,13 @@ fn set_zoom(z: f64) {
             provider.load_from_string(&zoom_css(z));
         }
     });
+    let chats: Vec<Rc<ChatView>> = CHATS.with(|c| {
+        c.borrow_mut().retain(|w| w.strong_count() > 0);
+        c.borrow().iter().filter_map(Weak::upgrade).collect()
+    });
+    for cv in chats {
+        cv.refit_soon();
+    }
     remember("chat_zoom", json!((z * 1000.0).round() / 1000.0));
 }
 
@@ -298,6 +476,13 @@ pub(super) struct ChatView {
     ended: Cell<bool>,
     terminal: Cell<bool>,
     width: Cell<i32>,
+    /// The items with a table in them, and the characters a line held when those were last
+    /// laid out: another width or text size lays them out again.
+    tables: RefCell<BTreeSet<usize>>,
+    table_cols: RefCell<HashMap<Vec<String>, usize>>,
+    drew_table: Cell<bool>,
+    /// Bumped by each change of width: only the last of a run lays the tables out.
+    refit: Cell<u64>,
     /// At the end of the conversation: it stays there as messages come and the text
     /// rewraps (a narrower window), until you scroll up.
     stuck: Cell<bool>,
@@ -520,10 +705,15 @@ impl ChatView {
             ended: Cell::new(false),
             terminal: Cell::new(false),
             width: Cell::new(0),
+            tables: RefCell::new(BTreeSet::new()),
+            table_cols: RefCell::default(),
+            drew_table: Cell::new(false),
+            refit: Cell::new(0),
             stuck: Cell::new(true),
             range: Cell::new((0.0, 0.0)),
         });
         zoom();
+        CHATS.with(|c| c.borrow_mut().push(Rc::downgrade(&cv)));
         cv.make_tags();
         cv.paint(&app.colors.borrow());
         cv.wire(&ruler, &to_term, &add_btn);
@@ -536,6 +726,13 @@ impl ChatView {
         ruler.connect_resize(move |_, w, _| {
             if let Some(cv) = weak.upgrade() {
                 cv.fit(w);
+            }
+        });
+        // the text size may have changed while another tab was in front
+        let weak = Rc::downgrade(self);
+        self.view.connect_map(move |_| {
+            if let Some(cv) = weak.upgrade() {
+                cv.refit_soon();
             }
         });
         let weak = Rc::downgrade(self);
@@ -812,8 +1009,9 @@ impl ChatView {
         add("small", &|t| t.set_scale(0.88));
         add("table", &|t| {
             t.set_family(Some("monospace"));
-            t.set_scale(0.9);
-            t.set_wrap_mode(gtk::WrapMode::None);
+            t.set_scale(TABLE_SCALE);
+            // laid out to fit; a glyph wider than counted wraps rather than running off
+            t.set_wrap_mode(gtk::WrapMode::WordChar);
         });
         add("spacer", &|t| t.set_scale(0.35));
         add("you", &|t| {
@@ -888,12 +1086,12 @@ impl ChatView {
     }
 
     /// The conversation at most MAX_WIDTH wide, centered.
-    fn fit(&self, width: i32) {
+    fn fit(self: &Rc<Self>, width: i32) {
         if width == self.width.get() {
             return;
         }
         self.width.set(width);
-        let side = ((width - MAX_WIDTH) / 2).max(20);
+        let side = side_margin(width);
         self.view.set_margin_start(side);
         self.view.set_margin_end(side);
         self.bottom.set_margin_start(side);
@@ -907,6 +1105,89 @@ impl ChatView {
                 fit_foot(&foot.0, &foot.1, &foot.2, line);
             }
         });
+        self.refit_soon();
+    }
+
+    /// How many characters of a table fit on a line, inside what the table is in (a list,
+    /// a plan).
+    fn table_columns(&self, base: &[String]) -> usize {
+        let width = self.width.get();
+        if width <= 0 {
+            return 80; // not on screen yet: laid out again once it is
+        }
+        let tags = self.buf.tag_table();
+        let (mut left, mut right) = (self.view.left_margin(), self.view.right_margin());
+        for t in base.iter().filter_map(|n| tags.lookup(n)) {
+            left = left.max(t.left_margin());
+            right = right.max(t.right_margin());
+        }
+        const N: i32 = 50;
+        let probe = self.view.create_pango_layout(Some(&"0".repeat(N as usize)));
+        let mut font = self.view.pango_context().font_description().unwrap_or_default();
+        font.set_family("monospace");
+        let size = (f64::from(font.size()) * TABLE_SCALE) as i32;
+        if font.is_size_absolute() {
+            font.set_absolute_size(f64::from(size));
+        } else {
+            font.set_size(size);
+        }
+        probe.set_font_description(Some(&font));
+        let each = f64::from(probe.size().0) / f64::from(pango::SCALE * N);
+        let room = f64::from(width - 2 * side_margin(width) - left - right - 2);
+        if each <= 0.0 {
+            return 80;
+        }
+        ((room / each) as usize).max(8)
+    }
+
+    /// Lays the tables out again once the width or the text size has settled.
+    fn refit_soon(self: &Rc<Self>) {
+        let turn = self.refit.get() + 1;
+        self.refit.set(turn);
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local_once(Duration::from_millis(120), move || {
+            if let Some(cv) = weak.upgrade().filter(|cv| cv.refit.get() == turn) {
+                cv.refit_tables();
+            }
+        });
+    }
+
+    fn refit_tables(self: &Rc<Self>) {
+        // a table in a list has less room than one that isn't, so each kind is asked
+        if self.width.get() <= 0 || self.table_cols.borrow().iter().all(|(base, cols)| self.table_columns(base) == *cols) {
+            return;
+        }
+        self.table_cols.borrow_mut().clear();
+        let first = self.first.get();
+        let Some(n) = self.tables.borrow().range(first..first + self.items.borrow().len()).next().copied() else { return };
+        // scrolled up, the line at the top stays there: its item, and how far into it
+        let stuck = self.stuck.get();
+        let seen = self.view.visible_rect();
+        let at = match self.view.iter_at_location(seen.x(), seen.y()) {
+            Some(i) => i.offset(),
+            None => self.view.line_at_y(seen.y()).0.offset(),
+        };
+        let spans = self.item_spans();
+        let place = spans.iter().rposition(|(a, _)| *a <= at).map(|k| (k, f64::from(at - spans[k].0) / f64::from((spans[k].1 - spans[k].0).max(1))));
+        self.rerender_from(n);
+        self.stuck.set(stuck);
+        if stuck {
+            self.scroll_to_end();
+        } else if let Some((k, part)) = place {
+            if let Some((a, b)) = self.item_spans().get(k) {
+                let iter = self.buf.iter_at_offset(a + (f64::from(b - a) * part).round() as i32);
+                let mark = self.buf.create_mark(None, &iter, true);
+                self.view.scroll_to_mark(&mark, 0.0, true, 0.0, 0.0);
+                self.buf.delete_mark(&mark);
+            }
+        }
+    }
+
+    /// Where each item's text starts and ends.
+    fn item_spans(&self) -> Vec<(i32, i32)> {
+        let mut at: Vec<i32> = self.marks.borrow().iter().map(|(m, _)| self.buf.iter_at_mark(m).offset()).collect();
+        at.push(self.buf.iter_at_mark(&self.tail).offset());
+        at.windows(2).map(|w| (w[0], w[1])).collect()
     }
 
 
@@ -1209,7 +1490,13 @@ impl ChatView {
         let mark = self.buf.create_mark(None, &self.buf.end_iter(), true);
         let mut made = vec![];
         let start = self.buf.end_iter().offset();
+        self.drew_table.set(false);
         self.render(n, &item, &mut made);
+        if self.drew_table.get() {
+            self.tables.borrow_mut().insert(n);
+        } else {
+            self.tables.borrow_mut().remove(&n);
+        }
         let a = self.buf.iter_at_offset(start);
         let b = self.buf.iter_at_offset(start + 1);
         self.buf.apply_tag_by_name("gap", &a, &b);
@@ -1358,6 +1645,17 @@ impl ChatView {
                             c.push(' ');
                         }
                     }
+                    Event::InlineHtml(t) if t.to_ascii_lowercase().starts_with("<br") => {
+                        if let Some(c) = rows.last_mut().and_then(|r| r.last_mut()) {
+                            c.push(' ');
+                        }
+                    }
+                    // "<name>" without backticks is text, as it is outside a table
+                    Event::InlineHtml(t) => {
+                        if let Some(c) = rows.last_mut().and_then(|r| r.last_mut()) {
+                            c.push_str(t);
+                        }
+                    }
                     Event::End(TagEnd::Table) => {
                         let rows = table.take().unwrap_or_default();
                         line_start(&blocks);
@@ -1495,33 +1793,21 @@ impl ChatView {
         }
     }
 
-    /// A table in columns (monospace), its head in bold.
+    /// A table (monospace), laid out to fit the chat's width.
     fn put_table(&self, rows: &[Vec<String>], base: &[String]) {
-        let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
-        let width = |c: usize| rows.iter().filter_map(|r| r.get(c)).map(|s| s.trim().chars().count()).max().unwrap_or(0);
-        let widths: Vec<usize> = (0..cols).map(width).collect();
-        let mut names: Vec<&str> = base.iter().map(String::as_str).collect();
-        names.push("table");
-        for (k, row) in rows.iter().enumerate() {
-            let cells: Vec<String> = (0..cols)
-                .map(|c| {
-                    let s = row.get(c).map_or("", |s| s.trim());
-                    format!("{s}{}", " ".repeat(widths[c].saturating_sub(s.chars().count())))
-                })
-                .collect();
-            let line = cells.join("  │  ");
-            let mut these = names.clone();
-            if k == 0 {
-                these.push("b");
+        self.drew_table.set(true);
+        let cols = self.table_columns(base);
+        // the first width stays until the next refit: an earlier table may still be at it
+        self.table_cols.borrow_mut().entry(base.to_vec()).or_insert(cols);
+        for (look, line) in lay_table(rows, cols) {
+            let mut names: Vec<&str> = base.iter().map(String::as_str).collect();
+            names.push("table");
+            match look {
+                TableLine::Head => names.push("b"),
+                TableLine::Rule => names.push("dim"),
+                TableLine::Row => {}
             }
-            self.put(line.trim_end(), &these);
-            self.put("\n", &names);
-            if k == 0 {
-                let rule: Vec<String> = widths.iter().map(|w| "─".repeat(*w)).collect();
-                let mut dim = names.clone();
-                dim.push("dim");
-                self.put(&format!("{}\n", rule.join("──┼──")), &dim);
-            }
+            self.put(&format!("{line}\n"), &names);
         }
     }
 
@@ -1744,10 +2030,12 @@ impl ChatView {
             let words = gtk::Box::new(gtk::Orientation::Vertical, 1);
             let name = label(&o.label, &["ask-label"]);
             name.set_wrap(true);
+            name.set_wrap_mode(pango::WrapMode::WordChar); // a long path has no space to break at
             words.append(&name);
             if !o.desc.is_empty() {
                 let d = label(&o.desc, &["ask-desc"]);
                 d.set_wrap(true);
+                d.set_wrap_mode(pango::WrapMode::WordChar);
                 words.append(&d);
             }
             row.append(&num);
@@ -2350,6 +2638,40 @@ impl ChatView {
                 self.rerender_from(n);
                 self.scroll_to_end();
             }
+        } else if let Some(z) = cmd.strip_prefix("zoom=").and_then(|z| z.parse().ok()) {
+            set_zoom(z);
+        } else if let Some(out) = cmd.strip_prefix("fits=") {
+            // every line's right edge against the chat's: what runs off, or "ok"
+            let edge = self.view.width();
+            let mut over = vec![];
+            let mut it = self.buf.start_iter();
+            loop {
+                let mut end = it;
+                if !end.ends_line() {
+                    end.forward_to_line_end();
+                }
+                let mut at = it;
+                while at < end {
+                    let r = self.view.iter_location(&at);
+                    if r.x() + r.width() > edge {
+                        over.push(format!("{} > {edge}: {}", r.x() + r.width(), self.buf.text(&it, &end, false)));
+                        break;
+                    }
+                    at.forward_char();
+                }
+                // a table's line that wrapped was measured wrong
+                let table = it.tags().iter().any(|t| t.name().is_some_and(|n| n == "table"));
+                if table && self.view.iter_location(&end).y() != self.view.iter_location(&it).y() {
+                    over.push(format!("wrapped: {}", self.buf.text(&it, &end, false)));
+                }
+                if !it.forward_line() {
+                    break;
+                }
+            }
+            let said = if over.is_empty() { "ok".into() } else { over.join("\n") };
+            let _ = std::fs::write(out, format!("width {edge}, {} columns, scroll {}\n{said}\n", self.table_columns(&[]), self.scroller.vadjustment().value() as i32));
+        } else if let Some(y) = cmd.strip_prefix("scroll=").and_then(|y| y.parse().ok()) {
+            self.scroller.vadjustment().set_value(y);
         } else if cmd == "top" {
             self.stuck.set(false);
             self.scroller.vadjustment().set_value(0.0);
@@ -2402,6 +2724,67 @@ mod tests {
         for no in ["foo()", "x = 1", "1.5", "v0.11", "https://example.com/a.md", "self.term", "a, b", "--release", "", "..", "src/"] {
             assert!(!looks_like_path(no), "{no}");
         }
+    }
+
+    /// The shape that ran off the screen: three columns of 34, 23 and 34 characters.
+    fn wide_table() -> Vec<Vec<String>> {
+        let row = |a: &str, b: &str, c: &str| vec![a.to_owned(), b.to_owned(), c.to_owned()];
+        vec![
+            row("What you see", "Where it comes from", "What changes"),
+            row("Delivery date on the order page ok", "orders.delivery_due_at", "Shown in the customer's time zone."),
+            row("Total", "orders.total_including_", "Nothing"),
+        ]
+    }
+
+    #[test]
+    fn tables_fit_the_chat() {
+        let many: Vec<Vec<String>> = (0..4).map(|r| (0..9).map(|c| format!("cell {r} {c} with words")).collect()).collect();
+        let odd = vec![vec!["日本語の見出し".to_owned(), "✅ ⚠️⚠️⚠️⚠️⚠️".to_owned(), "Always empty".to_owned()], vec!["a_very_long_identifier_without_any_space_in_it".to_owned()], vec![]];
+        for rows in [wide_table(), many, odd] {
+            for room in 8..140 {
+                let lines = lay_table(&rows, room);
+                for (_, l) in &lines {
+                    assert!(text_cols(l) <= room, "{} > {room}: {l}", text_cols(l));
+                }
+                // nothing is dropped: each character shows at least as often as the cells have it
+                let count = |text: &mut dyn Iterator<Item = char>| {
+                    let mut n: HashMap<char, usize> = HashMap::new();
+                    text.filter(|c| !c.is_whitespace()).for_each(|c| *n.entry(c).or_default() += 1);
+                    n
+                };
+                let shown = count(&mut lines.iter().flat_map(|(_, l)| l.chars()));
+                for (c, n) in count(&mut rows.iter().flatten().flat_map(|c| c.chars())) {
+                    assert!(shown.get(&c).copied().unwrap_or(0) >= n, "{c} lost at {room}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tables_by_width() {
+        let t = wide_table();
+        // room for all of it: one line a row, and only the rule under the head
+        let full = lay_table(&t, 120);
+        assert_eq!(full.len(), 4);
+        assert_eq!(full[0].0, TableLine::Head);
+        // less: still columns, with the long cells wrapped and the rows ruled apart
+        let wrapped = lay_table(&t, 60);
+        assert!(wrapped.iter().filter(|(k, _)| *k != TableLine::Rule).all(|(_, l)| l.contains('│')));
+        assert_eq!(wrapped.iter().filter(|(k, _)| *k == TableLine::Rule).count(), 2);
+        // too little for columns: each row listed
+        let list = lay_table(&t, 24);
+        assert!(list.iter().all(|(_, l)| !l.contains('│')));
+        assert!(list.contains(&(TableLine::Row, "  What changes: Nothing".to_owned())));
+        assert!(lay_table(&[], 40).is_empty());
+    }
+
+    #[test]
+    fn cells_wrap_between_words() {
+        assert_eq!([text_cols("⚠️"), text_cols("⚠"), text_cols("⚡"), text_cols("✅")], [2, 1, 2, 2]);
+        assert_eq!(wrap_cols("a⚠️", 2), ["a", "⚠️"]);
+        assert_eq!(wrap_cols("one two three", 7), ["one two", "three"]);
+        assert_eq!(wrap_cols("abcdefgh ij", 4), ["abcd", "efgh", "ij"]);
+        assert_eq!(wrap_cols("", 4), [""]);
     }
 
     #[test]

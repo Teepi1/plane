@@ -114,9 +114,9 @@ projects out of step with GitHub (warm while one has commits to pull) and enable
 
 ### Sessions
 
-The **Sessions** view lists these sections: Cut off by a crash, Active, Paused and In
-other windows.
-- **Active** groups running sessions by project, as Claude's sidebar does. A project is
+The **Sessions** view lists your running sessions, with sections for the rest: Cut off by a
+crash above them, Paused and In other windows below.
+- **Running sessions** always show, grouped by project as Claude's sidebar does. A project is
   the git repository a session works in. A session in a worktree is listed under the
   repository it came from. A folder outside any repository is its own project. The
   project used most recently is first.
@@ -124,7 +124,7 @@ other windows.
   remembered. `n` on a project, or right-click › *New session here…*, starts a session in
   it, skipping the folder question.
 - **Paused** and **In other windows** name each session's project at the end of its row.
-- **Headings:** each section has a heading row with its count. Click it (or press ← / →)
+- **Headings:** the other sections each have a heading row with its count. Click it (or press ← / →)
   to fold or show the section. Folded sections are remembered.
 - **Status icons:** the icon at the right of each row gives its state. The session open in
   front is tinted.
@@ -139,8 +139,9 @@ other windows.
 | lightning bolt | cut off by a crash or reboot |
 | arrow / hourglass | a handoff ready to start / still being written |
 
-Hover an icon for the state in words; the details panel under the list says it too. The
-counts at the top ("1 needs you", "2 your turn") are buttons: each click selects the next
+Rest the pointer on any row for what it is: its state in words, its folder and branch, what
+it needs from you, or a handoff's prompt. With the keyboard, `i` shows the same for the
+selected row and ↑ ↓ take it along. The counts at the top ("1 needs you", "2 your turn") are buttons: each click selects the next
 session in that state, opening its project if it's folded.
 
 To act on a row:
@@ -153,7 +154,9 @@ To act on a row:
 A session opens in its tab as a conversation, as in the Claude desktop app. It's one block
 of text: scroll it, select across messages and copy (Ctrl+C or right-click).
 - **Your messages** are tinted. **Claude's** are rendered markdown: headings, lists, code,
-  tables and links.
+  tables and links. Everything fits the chat's width. A table too wide for it wraps long
+  cells inside their columns; with no room for columns, each row is listed as "heading:
+  value" lines, its first in bold. Another width or text size (Ctrl + and Ctrl −) lays them out again.
 - **Tool runs** fold into one line ("Ran 2 commands · edited 1 file", in red when one
   failed). Click it for each command or file and the start of its output.
 - **Links and file names** in Claude's text open on a click, as they do in the terminal.
@@ -229,7 +232,7 @@ prompt and `x` discards it (`u` brings it back).
 
 The **Plugins** view lists what `claude plugin list` reports: enabled plugins first (a
 filled dot), then disabled ones (an empty dot, dimmed), each with its version and
-marketplace. The details panel shows the plugin's description from its manifest.
+marketplace. Its tooltip shows the plugin's description from its manifest.
 - `e` (or right-click) enables or disables the selected plugin with `claude plugin
   enable|disable`. Sessions started after that pick up the change.
 - Enter, a double-click or `f` opens the plugin's folder in Files.
@@ -248,7 +251,7 @@ that has a session or a queued handoff, with its branch read like VS Code's stat
 | `main ↓2 ↑1` | 2 commits to pull, 1 to push |
 | `main*` | uncommitted changes (they're pushed once you commit them) |
 | `topic · publish` | the branch isn't on GitHub yet |
-| `pulling…`, `failed` | an action running, or git's reason it failed (in the details) |
+| `pulling…`, `failed` | an action running, or git's reason it failed (in the row's tooltip) |
 
 Enter syncs (pull, then push, after one confirmation), `p` pulls, `P` pushes and `f`
 fetches; right-click for the same. A click only selects. A branch with no upstream gets
@@ -391,10 +394,11 @@ in a throwaway runtime folder, so the app on your screen is never touched:
 
 | Script | Checks |
 |---|---|
-| `tools/shot.sh OUT.png [KEYS…]` | Saves a picture; keys drive it (see `shot.rs` and the `shot::arm` call in `app.rs`). `handoffs`, `source` and `plugins` switch views; `panel:overview` (or `tasks`, `changes`, `preview`, `plan`, `environment`, `pop`, `off`) drives the panel, and `panel:open=PATH` previews a file (`_` for a space). In a session tab, `chat:term` switches to the terminal, `chat:say=TEXT` sends a message, `chat:pick=N` picks option N, `chat:click=N` clicks its button, `chat:key=K` presses a key in the chat (`3`, `h`), `chat:type=TEXT` types where the keyboard is, `chat:enter` presses Enter there, `chat:btn=send` (or `stop`, `repo`, `branch`) clicks that button, `chat:draft=TEXT` puts words in the reply box without sending them, `chat:add` draws the + menu over it, `chat:shifttab` is Shift+Tab in the reply box, `chat:menu=mode` (or `model`, `effort`) draws that menu's list over the reply box, `chat:choose=mode:Plan` (or `model:sonnet`, `effort:high`) picks from it, and `chat:tools` opens the last tool line. In the Tasks panel, `panel:task-open=ID`, `panel:task-click=ID:mark` (or `save`, `close`, `delete`), `panel:task-name=ID:TEXT`, `panel:task-desc=ID:TEXT` and `panel:task-add=TEXT` change tasks as the buttons do. In the panel's overview, `panel:click=NAME` clicks a heading or row by its name (`tasks`, `env`, `ch`, `plan`, `repo`, `branch`, `more`, `task:ID`, `ch:PATH`, `out:PATH`), and `panel:back` goes back to it. `head:more` draws the title bar's ⋯ menu. Menus open as popups don't show in a picture unless a browser watches the display: `CHROME=google-chrome`. With WebKit, give it time: a page's first load took up to `PLANE_SHOT_AFTER=15` here. Keys go half a second apart, the last half a second before the picture, so after one whose effect comes later (an own answer's Enter) add a few that do nothing, such as `chat:wait`. The window is see-through: `BACKDROP=COLOR` or `BACKDROP=IMAGE` puts a wallpaper behind it (ImageMagick). `CHROME` names the browser. |
+| `tools/shot.sh OUT.png [KEYS…]` | Saves a picture; keys drive it (see `shot.rs` and the `shot::arm` call in `app.rs`). `handoffs`, `source` and `plugins` switch views; `panel:overview` (or `tasks`, `changes`, `preview`, `plan`, `environment`, `pop`, `off`) drives the panel, and `panel:open=PATH` previews a file (`_` for a space). In a session tab, `chat:term` switches to the terminal, `chat:say=TEXT` sends a message, `chat:pick=N` picks option N, `chat:click=N` clicks its button, `chat:key=K` presses a key in the chat (`3`, `h`), `chat:type=TEXT` types where the keyboard is, `chat:enter` presses Enter there, `chat:btn=send` (or `stop`, `repo`, `branch`) clicks that button, `chat:draft=TEXT` puts words in the reply box without sending them, `chat:add` draws the + menu over it, `chat:shifttab` is Shift+Tab in the reply box, `chat:menu=mode` (or `model`, `effort`) draws that menu's list over the reply box, `chat:choose=mode:Plan` (or `model:sonnet`, `effort:high`) picks from it, `chat:tools` opens the last tool line, `chat:zoom=1.5` sets the text size, `chat:scroll=Y` scrolls, and `chat:fits=FILE` writes `ok`, or each line that runs off the chat's side. `size:900x700` resizes the window. In the Tasks panel, `panel:task-open=ID`, `panel:task-click=ID:mark` (or `save`, `close`, `delete`), `panel:task-name=ID:TEXT`, `panel:task-desc=ID:TEXT` and `panel:task-add=TEXT` change tasks as the buttons do. In the panel's overview, `panel:click=NAME` clicks a heading or row by its name (`tasks`, `env`, `ch`, `plan`, `repo`, `branch`, `more`, `task:ID`, `ch:PATH`, `out:PATH`), and `panel:back` goes back to it. `head:more` draws the title bar's ⋯ menu. Menus open as popups don't show in a picture unless a browser watches the display: `CHROME=google-chrome`. With WebKit, give it time: a page's first load took up to `PLANE_SHOT_AFTER=15` here. Keys go half a second apart, the last half a second before the picture, so after one whose effect comes later (an own answer's Enter) add a few that do nothing, such as `chat:wait`. The window is see-through: `BACKDROP=COLOR` or `BACKDROP=IMAGE` puts a wallpaper behind it (ImageMagick). `CHROME` names the browser. |
 | `tools/demo_home.sh DIR` | Builds a made-up home to picture: projects (each with a made-up GitHub: one behind, one ahead, one in step), sessions in every state, handoffs, plugins. Its `claude attach` shows a captured screen (one session working, one asking to edit a file), steps the footer's mode on Shift+Tab as Claude does, keeps what's typed into `DIR/typed-ID`, and `claude stop ID` ends that session so it moves to Paused. Run the app with `HOME=DIR/home PATH=DIR/bin:$PATH`. |
 | `tools/editor_check.sh DIR` | Outside edits, conflicts, refused saves. |
 | `tools/files_ops_check.sh DIR` | New, rename, trash, the live tree, find a file. |
+| `tools/hover_check.sh DIR` | A real pointer resting on a row of each kind: pictures of the tooltips (headless Chrome). |
 | `tools/click_check.sh DIR` | A real mouse click on a path in a session tab (headless Chrome). |
 | `tools/edit_check.sh DIR` | `plane-next edit`, with the app running and without. |
 | `tools/actions_check.py` | Each sidebar action against the Python version. |

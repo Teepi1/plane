@@ -84,7 +84,7 @@ pub(super) fn look(r: &Value) -> (String, &'static str, String, String, &'static
     ("svg:branch".into(), tone, name, format!("{branch}{star} {}", arrows.join(" ")), tone)
 }
 
-/// The details panel for a project.
+/// A project's details, for its row's tooltip.
 pub(super) fn details(r: &Value, home: &str) -> Vec<(String, &'static str, i32)> {
     let mut out = vec![(tilde(sval(r, "path"), home), "", 2)];
     let branch = if sval(r, "branch").is_empty() { "no branch (detached HEAD)" } else { sval(r, "branch") };
@@ -117,17 +117,6 @@ pub(super) fn details(r: &Value, home: &str) -> Vec<(String, &'static str, i32)>
         out.push((sval(r, "error").to_owned(), "warn", 4));
     }
     out
-}
-
-/// The keys line under the details.
-pub(super) fn hint(r: &Value) -> &'static str {
-    if truthy(pget(r, "upstream")) {
-        "⏎ sync  p pull  P push  f fetch  ? keys"
-    } else if truthy(pget(r, "remote")) {
-        "⏎ publish  f fetch  ? keys"
-    } else {
-        "n new session  ? keys"
-    }
 }
 
 /// Sync reaches GitHub both ways, so it asks first: (question, the yes button's word).
@@ -369,7 +358,6 @@ mod tests {
         assert_eq!(confirm_text(&new), Some(("Publish topic to origin?".into(), "publish")));
         assert_eq!(confirm_text(&repo(json!({"branch": "main"}))), None, "nothing to sync with: no question");
         assert_eq!(menu(&new)[0].0, "Publish branch");
-        assert_eq!(hint(&up), "⏎ sync  p pull  P push  f fetch  ? keys");
     }
 
     #[test]

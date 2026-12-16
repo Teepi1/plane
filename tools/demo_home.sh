@@ -195,6 +195,44 @@ lines = [
 open(out, "w").write("\n".join(json.dumps(l) for l in lines) + "\n")
 PY
 
+# a session whose answer has everything that could run off the chat's side: wide tables, one
+# in a list, long lines of code, a long path and address
+python3 - "$proj/22222222-2222-4222-8222-222222222222.jsonl" "$h/code/plane" "$(iso $((now - 500)))" <<'PY'
+import json, sys
+out, cwd, t = sys.argv[1:]
+answer = """Handoffs can now sit in folders. What each part does:
+
+| What you see in the sidebar | Where it is kept | What happens when you change it |
+|---|---|---|
+| A folder under its project | `share/plane/folders.json` | Saved at once, for both sidebars |
+| A handoff in several folders | `handoffs/<id>.json` | Each tick adds or removes one place |
+| An empty folder | nowhere | It goes away when its last handoff does |
+
+Checked at each width:
+
+| Width | List | Folders | Rename | Drag | Keyboard | Menus | Phone |
+|---|---|---|---|---|---|---|---|
+| 360 px | fits | fits | wraps to two lines | not offered | works | fits | ✅ checked |
+| 1280 px | fits | fits | fits | works | works | fits | not shown |
+
+- One more, inside a list:
+
+  | Command | What it does |
+  |---|---|
+  | `plane handoff add --folder Phone --title "Push after sleep"` | Files a new handoff in that folder as it is queued |
+
+```sh
+plane handoff add --folder Phone --title "Push after sleep" --prompt "$(cat notes/phone-push-after-sleep.md)" --cwd ~/code/plane
+```
+
+The tests are in /home/demo/code/plane/tests/folders/a_handoff_in_several_folders_is_listed_in_each_of_them_once.py and the write-up is at https://example.com/docs/handoffs/folders/renaming-a-folder-to-the-name-of-another-merges-the-two#details"""
+lines = [
+    {"type": "user", "timestamp": t, "cwd": cwd, "message": {"role": "user", "content": "Put handoffs in folders"}},
+    {"type": "assistant", "timestamp": t, "cwd": cwd, "message": {"content": [{"type": "text", "text": answer}]}},
+]
+open(out, "w").write("\n".join(json.dumps(l) for l in lines) + "\n")
+PY
+
 # what `claude attach` shows: a captured Claude screen (tests/screens). The keyboard session
 # is working; the release notes session asks to edit a file; the rest wait for you
 here=$(cd "$(dirname "$0")/.." && pwd)

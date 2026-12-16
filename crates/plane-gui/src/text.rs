@@ -64,6 +64,3 @@ pub fn tilde(path: &str, home: &str) -> String {
     if !home.is_empty() && path.starts_with(home) { path.replacen(home, "~", 1) } else { path.to_owned() }
 }
 
-pub fn esc(text: &str) -> String {
-    glib::markup_escape_text(text).to_string()
-}
