@@ -34,6 +34,8 @@ run() { # NAME ROWKEY KEYS...
 }
 
 run session Session:
+run lone Session:f6a7b8c9
+run repo Repo:
 run heading Head:
 run project Project: handoffs
 run handoff Handoff: handoffs j Right j Right j

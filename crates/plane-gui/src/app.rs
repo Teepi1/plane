@@ -36,7 +36,7 @@ mod plugins;
 mod preview;
 mod scm;
 
-use groups::{urgency, REST};
+use groups::{urgency, Shown, REST};
 use nav::View;
 
 /// How far each level of the handoff and project trees is set in (px).
@@ -1491,7 +1491,8 @@ impl App {
         (lost, mine, standby, paused, windows, handoffs)
     }
 
-    fn build_items(&self) -> Vec<Item> {
+    /// The list's rows, in order. `held`: the rows are to stay where they are.
+    fn build_items(&self, held: bool) -> Vec<Item> {
         let view = self.view.get();
         if view == View::Plugins {
             return self.plugin_items();
@@ -1513,14 +1514,24 @@ impl App {
                 push_at(Kind::Lost, Section::Lost, 1, 0, r);
             }
             let none_running = mine.is_empty() && standby.is_empty();
-            // running sessions: each project (git repository) folds like a section, its sessions under it
+            // running sessions: each project (git repository) folds like a section, its sessions
+            // under it. One with a single session has no heading: its row names the project.
+            let was = Shown::of(&self.items.borrow(), held);
             for (root, members) in self.by_project(mine, standby) {
-                let obj = self.project_obj(&root, &members);
-                let open = !self.collapsed.borrow().contains(&format!("Repo:{root}"));
-                push_at(Kind::Repo, Section::Sessions, 1, 0, obj);
+                let heading = format!("Repo:{root}");
+                if !was.heads(&heading, members.len()) {
+                    // (folded earlier or not: with no heading, nothing could show it again)
+                    for (kind, o) in members {
+                        push_at(kind, Section::Sessions, 1, 0, o);
+                    }
+                    continue;
+                }
+                let open = !self.collapsed.borrow().contains(&heading);
+                push_at(Kind::Repo, Section::Sessions, 1, 0, self.project_obj(&root, &members));
                 if open {
                     for (kind, o) in members {
-                        push_at(kind, Section::Sessions, 1, 1, o);
+                        let depth = u8::from(was.under(&row_key(kind, &o)));
+                        push_at(kind, Section::Sessions, 1, depth, o);
                     }
                 }
             }
@@ -1690,11 +1701,15 @@ impl App {
         }
         match item.kind {
             Kind::Handoff => caption.add_css_class("also"), // the other folders it's in
-            Kind::Session | Kind::Plugin => caption.add_css_class("where"), // its project, its source
+            Kind::Session | Kind::Lost | Kind::Plugin => {
+                caption.add_css_class("where"); // its project, its source
+                caption.set_ellipsize(pango::EllipsizeMode::End); // a long one leaves the name its room
+                caption.set_max_width_chars(18);
+            }
             _ => {}
         }
         // set in under its project or folder (the row's own padding stays, for the selection bar)
-        let depth = if matches!(item.kind, Kind::Session | Kind::Repo) { 0 } else { item.depth as i32 };
+        let depth = if matches!(item.kind, Kind::Session | Kind::Lost | Kind::Repo) { 0 } else { item.depth as i32 };
         b.set_margin_start(TREE_INDENT * depth);
         if item.kind == Kind::Note {
             row.add_css_class("note");
@@ -1829,7 +1844,7 @@ impl App {
         if item.depth > 0 {
             let items = self.items.borrow().clone();
             if let Some(at) = items.iter().position(|i| i.key == item.key) {
-                if let Some(parent) = items[..at].iter().rev().find(|i| i.depth < item.depth && i.kind != Kind::Head) {
+                if let Some(parent) = items[..at].iter().rev().find(|i| i.depth < item.depth && matches!(i.kind, Kind::Project | Kind::Folder | Kind::Repo)) {
                     let row = self.rows.borrow().get(&parent.key).map(|r| r.row.clone());
                     if let Some(row) = row {
                         self.list.select_row(Some(&row));
@@ -1867,12 +1882,13 @@ impl App {
     /// Rebuild the list from the latest data, keeping each row's widget (and so the
     /// selection) and holding the order while you're in the list.
     fn sync(self: &Rc<Self>) {
-        let items = self.build_items();
-        let selected = self.selected_key();
-        let sel_index = self.list.selected_row().map(|r| r.index()).unwrap_or(0);
         // a change you made yourself (opening a folder) isn't held in place: its rows go
         // under the row you clicked, not to the end
-        let frozen = self.holding() && !self.own_change.replace(false);
+        let own = self.own_change.replace(false);
+        let frozen = self.holding() && !own;
+        let items = self.build_items(frozen);
+        let selected = self.selected_key();
+        let sel_index = self.list.selected_row().map(|r| r.index()).unwrap_or(0);
         // the rows as they'd look: when that's unchanged, only the small things need updating
         let shown_id = self.shown_session();
         let mut print = format!("{frozen}|{shown_id:?}|{}\n", self.snap.borrow().handoffs.len());
@@ -1925,8 +1941,14 @@ impl App {
         // when each row last moved, for the "list just changed" guard
         let t = now();
         let mut i = 0;
+        let mut in_project = false; // the row above is a project's
         while let Some(row) = self.list.row_at_index(i) {
             let key = row.widget_name().to_string();
+            // a session with no heading of its own, set apart from the project above it
+            let item = items.iter().find(|it| it.key == key);
+            let lone = item.is_some_and(|it| it.kind != Kind::Repo && self.row_project(it).is_some());
+            if lone && in_project { row.add_css_class("apart") } else { row.remove_css_class("apart") }
+            in_project = item.is_some_and(|it| it.section == Section::Sessions) && !lone;
             let mut placed = self.placed.borrow_mut();
             match placed.get(&key) {
                 Some(&(at, _)) if at == i as usize => {}
@@ -2050,12 +2072,14 @@ impl App {
         }
         // in the order the list has them, folded or not
         let (_, mine, standby, _, _, _) = self.snap_lists();
-        let mut waiting: Vec<(usize, String, String)> = vec![];
+        let mut waiting: Vec<(usize, String, Option<String>)> = vec![];
         for (root, members) in self.by_project(mine, standby) {
+            // (a project with one session has no heading, so nothing to open)
+            let heading = (members.len() > 1).then(|| format!("Repo:{root}"));
             for (kind, o) in members {
                 let u = urgency(Self::member_state(kind, &o));
                 if u < REST {
-                    waiting.push((u, row_key(kind, &o), format!("Repo:{root}")));
+                    waiting.push((u, row_key(kind, &o), heading.clone()));
                 }
             }
         }
@@ -2066,8 +2090,8 @@ impl App {
         }
         let cur = self.selected_key().and_then(|k| waiting.iter().position(|w| w.1 == k));
         let (_, key, project) = &waiting[cur.map(|c| (c + 1) % waiting.len()).unwrap_or(0)];
-        if self.collapsed.borrow().contains(project) {
-            self.toggle_collapsed(project);
+        if let Some(p) = project.as_ref().filter(|p| self.collapsed.borrow().contains(*p)) {
+            self.toggle_collapsed(p);
         }
         self.auto_head.set(false);
         self.own_change.set(true);
@@ -2265,6 +2289,16 @@ impl App {
                 }
             }
             Kind::Note => out.push((name, "", 3)),
+        }
+        // a running session with no project heading over it says what the heading would
+        if item.kind != Kind::Repo {
+            if let Some(root) = self.row_project(item) {
+                let name = self.project_label(&root);
+                if Self::member_cwd(item.kind, o) != root {
+                    out.push((format!("project {name} · {}", tilde(&root, home)), "", 2)); // a worktree or a subfolder
+                }
+                out.push((format!("n starts another session in {name}."), "", 2));
+            }
         }
         out
     }
@@ -2574,9 +2608,9 @@ impl App {
             K::slash => self.find_a_file(),
             K::t => self.toggle_panel(),
             K::Escape if self.view.get() != View::Sessions => self.set_view(View::Sessions),
-            K::n => match (kind, item) {
-                (Some(Kind::Repo), Some(i)) => self.new_session_in(sval(&i.obj, "cwd").to_owned()),
-                _ => self.new_session(),
+            K::n => match item.and_then(|i| self.row_project(&i)) {
+                Some(root) => self.new_session_in(root),
+                None => self.new_session(),
             },
             K::e => {
                 if let (Some(Kind::Plugin), Some(i)) = (kind, item) {
@@ -2740,7 +2774,6 @@ impl App {
                 }
                 Kind::Repo => {
                     acts.append(Some(if self.node_open(i) { "Close" } else { "Open" }), Some("row.open"));
-                    acts.append(Some("New session here…"), Some("row.new-here"));
                 }
                 Kind::Plugin => {
                     acts.append(Some("Show its files"), Some("row.open"));
@@ -2753,6 +2786,9 @@ impl App {
                 }
                 Kind::Head => acts.append(Some(if truthy(pget(o, "folded")) { "Show this section" } else { "Fold this section" }), Some("row.open")),
                 Kind::Note => {}
+            }
+            if self.row_project(i).is_some() {
+                acts.append(Some("New session here…"), Some("row.new-here"));
             }
             menu.append_section(None, &acts);
         }
@@ -2807,7 +2843,11 @@ impl App {
         add("git-pull", |app, i| app.git_action(&App::git_root(i), "pull"));
         add("git-push", |app, i| app.git_action(&App::git_root(i), "push"));
         add("git-fetch", |app, i| app.git_action(&App::git_root(i), "fetch"));
-        add("new-here", |app, i| app.new_session_in(sval(&i.obj, "cwd").to_owned()));
+        add("new-here", |app, i| {
+            if let Some(root) = app.row_project(i) {
+                app.new_session_in(root);
+            }
+        });
         add("toggle-plugin", |app, i| app.toggle_plugin(&i.obj));
         let a = gio::SimpleAction::new("new", None);
         let weak = Rc::downgrade(self);
@@ -5398,7 +5438,7 @@ fn help_page() -> (gtk::Widget, gtk::Widget) {
         ("Enter / click", "on a project: open / close"),
         ("", "What needs you comes first, then your turn, then the rest. Rows keep their places while the pointer is over them."),
         ("a", "next session waiting for you"),
-        ("n", "on a project: new session there"),
+        ("n", "on a project, or a row that names one: new session there"),
         ("x", "close: off the list, conversation kept"),
         ("p", "pause: moves it to Paused"),
         ("#", "HANDOFFS"),

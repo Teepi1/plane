@@ -81,7 +81,7 @@ list.sessions row.head-row .title, list.sessions row.tree-node .name { color: @p
 list.sessions row.head-row .chevron, list.sessions row.tree-node .chevron { color: @plane_dim; font-size: 0.75em; margin-left: 4px; }
 list.sessions row.head-row.warn .title, list.sessions row.head-row.warn .chevron { color: @plane_warn; }
 list.sessions row.head-row .count, list.sessions row.tree-node .count { font-size: 0.85em; font-weight: normal; color: @plane_dim; background: none; padding: 0; }
-list.sessions row.tree-project { margin-top: 6px; }
+list.sessions row.tree-project, list.sessions row.apart { margin-top: 6px; }
 list.sessions row .also { color: @plane_dim; font-size: 0.85em; }
 /* the keys button, at the end of the bottom line */
 button.keys-btn { min-width: 26px; min-height: 26px; padding: 0; border-radius: 13px; background: transparent; border: none; box-shadow: none; color: @plane_dim; font-weight: bold; }

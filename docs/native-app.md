@@ -122,11 +122,14 @@ crash above them, Paused and In other windows below.
   most urgent session, then sessions inside each. Equal ones go by most recently used.
   `a` selects the next session waiting for you, opening its project if it's folded.
 - **Rows don't move under the pointer.** While it's over the list, every row keeps its
-  place and only the icons change; the list sorts itself when the pointer leaves. With the
-  keyboard, it waits until 10 seconds after your last key.
+  place and only the icons change; the list sorts itself when the pointer leaves. After a
+  key or a click in the sidebar, it waits 10 seconds.
 - **Projects:** click a project (or press ← / →) to fold it; folded projects are
-  remembered. A folded one shows the icon of the most urgent session waiting inside. `n` on a project, or right-click › *New session here…*, starts a session in
-  it, skipping the folder question.
+  remembered. A folded one shows the icon of the most urgent session waiting inside.
+- **One session in a project:** no heading; the session's row ends with the project's name.
+  The heading comes with a second session (folded, if you folded that project before).
+- **New session in a project:** `n` on its heading, or on a row that names it, or
+  right-click › *New session here…*. It skips the folder question.
 - **Paused** and **In other windows** name each session's project at the end of its row.
 - **Headings:** the other sections each have a heading row with its count. Click it (or press ← / →)
   to fold or show the section. Folded sections are remembered.
@@ -402,6 +405,7 @@ in a throwaway runtime folder, so the app on your screen is never touched:
 | `tools/editor_check.sh DIR` | Outside edits, conflicts, refused saves. |
 | `tools/files_ops_check.sh DIR` | New, rename, trash, the live tree, find a file. |
 | `tools/hover_check.sh DIR` | A real pointer resting on a row of each kind: pictures of the tooltips (headless Chrome). |
+| `tools/hold_check.sh DIR` | Rows stay put under a real pointer while sessions come, go and change state, and sort when it leaves (headless Chrome). |
 | `tools/click_check.sh DIR` | A real mouse click on a path in a session tab (headless Chrome). |
 | `tools/edit_check.sh DIR` | `plane-next edit`, with the app running and without. |
 | `tools/actions_check.py` | Each sidebar action against the Python version. |
