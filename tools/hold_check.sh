@@ -30,6 +30,7 @@ env -u XDG_CONFIG_HOME -u XDG_CACHE_HOME HOME="$out/demo/home" PATH="$out/demo/b
 g=$!
 node "$here/tools/hold.mjs" 9335 "$out"
 code=$?
+kill -0 $b 2>/dev/null || { code=2; echo "The off-screen display crashed, so these results say nothing about the app: run it again."; }
 kill $g $c 2>/dev/null
 wait $c 2>/dev/null
 kill $b 2>/dev/null
