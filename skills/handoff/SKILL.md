@@ -61,3 +61,10 @@ HANDOFF
 If `plane` isn't installed, skip this silently. If it ran, tell the user:
 "Queued in Plane as '<title>'." Plane records which session it came from and
 marks it ready once this session stops working.
+
+## Cleaning up
+
+When a queued handoff's work is already done or no longer applies, discard it:
+`plane handoff list` gives the ids, `plane handoff discard <id>` removes them
+(kept 14 days). Only discard ones you can show are finished or ones the user
+names; otherwise list them and ask.

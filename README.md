@@ -115,7 +115,7 @@ Closing or discarding asks once: press **y** to go ahead, anything else to back 
 | v | read a handoff's prompt |
 | m | pick a handoff's folders (it can be in several, or a new one) |
 | ← | close a project or folder, or go up to it |
-| x on a handoff | discard it (kept in `handoffs/discarded/` for 14 days, then deleted) |
+| x on a handoff | discard it (kept in `handoffs/discarded/` for 14 days, then deleted); from a shell, `plane handoff list` then `plane handoff discard ID` |
 | u | bring back the handoff you just discarded |
 | r / R | refresh / reload Plane's own code in place |
 | ? | all keys |
