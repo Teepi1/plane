@@ -65,7 +65,7 @@ impl Section {
     fn title(self) -> &'static str {
         match self {
             Section::Lost => "Cut off by a crash",
-            Section::Sessions => "Active",
+            Section::Sessions => "Sessions",
             Section::Paused => "Paused",
             Section::Windows => "In other windows",
             Section::Handoffs => "Handoffs",
@@ -140,7 +140,7 @@ enum Kind {
     Project,
     /// One of a project's handoff folders.
     Folder,
-    /// A project in the Active section (a git repository): click to open or close it.
+    /// A project among the running sessions (a git repository): click to open or close it.
     Repo,
     /// An installed Claude Code plugin (the Plugins view).
     Plugin,
@@ -358,7 +358,8 @@ pub struct App {
     /// The row details last built for the tooltip: moving the pointer along a row reuses them.
     tip: RefCell<Option<(String, gtk::Box)>>,
     /// The same details opened by `i`, and the key of the row they're for.
-    peek: RefCell<Option<(String, gtk::Popover)>>,
+    /// The `i` details: the row they're for, the lines shown, the popover.
+    peek: RefCell<Option<(String, DetailLines, gtk::Popover)>>,
     scale: Rc<Cell<f64>>,
     colors: RefCell<HashMap<String, gdk::RGBA>>,
     provider: gtk::CssProvider,
@@ -375,8 +376,11 @@ fn label(text: &str, classes: &[&str]) -> gtk::Label {
     l
 }
 
+/// What a row is, line by line: the text, its style, the most lines it may wrap to.
+type DetailLines = Vec<(String, &'static str, i32)>;
+
 /// A row's details as (text, style, most lines), for its tooltip.
-fn details_box(lines: Vec<(String, &'static str, i32)>) -> gtk::Box {
+fn details_box(lines: DetailLines) -> gtk::Box {
     let b = gtk::Box::new(gtk::Orientation::Vertical, 2);
     b.add_css_class("details");
     for (text, style, max) in lines {
@@ -1549,7 +1553,7 @@ impl App {
                 }
             }
             if none_running {
-                let text = if loaded { "None running. Click + New session to start one." } else { "loading sessions…" };
+                let text = if loaded { "No sessions running" } else { "loading sessions…" };
                 push_at(Kind::Note, Section::Sessions, 10, 0, Value::String(text.into()));
             }
             for s in paused {
@@ -1803,7 +1807,7 @@ impl App {
         }
         let key = node_key(item);
         if item.kind == Kind::Repo {
-            // a project in Active folds like a section: remembered in app.json
+            // a project folds like a section: remembered in app.json
             self.toggle_collapsed(&item.key);
         } else if is_open {
             self.tree_open.borrow_mut().remove(&key);
@@ -1884,6 +1888,7 @@ impl App {
             self.show_attention();
             self.show_usage();
             self.show_message();
+            self.refresh_details();
             return;
         }
         *self.shown_print.borrow_mut() = print;
@@ -1954,7 +1959,7 @@ impl App {
         self.show_attention();
         self.show_usage();
         self.show_message();
-        self.place_peek();
+        self.refresh_details();
     }
 
     /// Select the selectable row at or nearest after `index` (or before, at the end).
@@ -2162,9 +2167,9 @@ impl App {
         self.usage_note.set_visible(stale);
     }
 
-    fn detail_lines(&self, item: &Item) -> Vec<(String, &'static str, i32)> {
+    fn detail_lines(&self, item: &Item) -> DetailLines {
         let o = &item.obj;
-        let mut out: Vec<(String, &'static str, i32)> = vec![];
+        let mut out: DetailLines = vec![];
         let (_, _, name, _, _, _) = self.row_look(item);
         if item.kind != Kind::Note {
             out.push((name.clone(), "name", 3));
@@ -2288,7 +2293,7 @@ impl App {
         let Some(row) = self.list.row_at_y(y) else { return false };
         let Some(item) = self.item(&row.widget_name()) else { return false };
         // already open from the keyboard: not twice
-        if self.peek.borrow().as_ref().is_some_and(|(k, _)| *k == item.key) {
+        if self.peek.borrow().as_ref().is_some_and(|(k, ..)| *k == item.key) {
             return false;
         }
         let lines = self.detail_lines(&item);
@@ -2314,13 +2319,14 @@ impl App {
         pop.set_autohide(false); // the keyboard stays in the list
         pop.set_can_focus(false);
         pop.set_position(gtk::PositionType::Right);
-        pop.set_child(Some(&details_box(self.detail_lines(&item))));
+        let lines = self.detail_lines(&item);
+        pop.set_child(Some(&details_box(lines.clone())));
         pop.set_parent(&self.sidebar); // not the list, as for the row's menu
         pop.connect_closed(|p| {
             let p = p.clone();
             glib::idle_add_local_once(move || p.unparent());
         });
-        *self.peek.borrow_mut() = Some((item.key, pop.clone()));
+        *self.peek.borrow_mut() = Some((item.key, lines, pop.clone()));
         self.place_peek();
         if self.peek.borrow().is_some() {
             pop.popup();
@@ -2328,7 +2334,7 @@ impl App {
     }
 
     fn close_peek(&self) -> bool {
-        let Some((_, pop)) = self.peek.borrow_mut().take() else { return false };
+        let Some((.., pop)) = self.peek.borrow_mut().take() else { return false };
         if pop.is_visible() {
             pop.popdown();
         } else {
@@ -2340,13 +2346,36 @@ impl App {
     /// Keeps the `i` details by their row as the list scrolls or changes, and closes them
     /// when the row is gone or no longer the selected one.
     fn place_peek(&self) {
-        let Some((key, pop)) = self.peek.borrow().clone() else { return };
+        let Some((key, _, pop)) = self.peek.borrow().clone() else { return };
         let row = self.list.selected_row().filter(|r| r.widget_name() == key);
         match row.and_then(|r| r.compute_bounds(&self.sidebar)) {
-            Some(b) => pop.set_pointing_to(Some(&gdk::Rectangle::new(b.x() as i32, b.y() as i32, b.width() as i32, b.height() as i32))),
+            Some(b) => {
+                // a row scrolled out of sight: at the edge it went past
+                let mut y = b.y();
+                if let Some(v) = self.scroller.compute_bounds(&self.sidebar) {
+                    y = y.min(v.y() + v.height() - b.height()).max(v.y());
+                }
+                pop.set_pointing_to(Some(&gdk::Rectangle::new(b.x() as i32, y as i32, b.width() as i32, b.height() as i32)));
+            }
             None => {
                 self.close_peek();
             }
+        }
+    }
+
+    /// Fresh data: the open details, by key or by mouse, say what's true now.
+    fn refresh_details(&self) {
+        self.place_peek();
+        let open = self.peek.borrow().as_ref().map(|(k, ..)| k.clone());
+        if let Some(item) = open.and_then(|k| self.item(&k)) {
+            let lines = self.detail_lines(&item);
+            if let Some((_, shown, pop)) = self.peek.borrow_mut().as_mut().filter(|(_, shown, _)| *shown != lines) {
+                pop.set_child(Some(&details_box(lines.clone())));
+                *shown = lines;
+            }
+        }
+        if self.hover.get() {
+            self.list.trigger_tooltip_query();
         }
     }
 
@@ -2441,6 +2470,9 @@ impl App {
     /// other key closes them (Esc and `i` do only that).
     fn sidebar_key(self: &Rc<Self>, key: gdk::Key, mods: gdk::ModifierType) -> glib::Propagation {
         use gdk::Key as K;
+        if is_modifier(key) {
+            return glib::Propagation::Proceed; // Shift, on the way to G
+        }
         let peeking = self.close_peek();
         if peeking && matches!(key, K::Escape | K::i) {
             return glib::Propagation::Stop;
@@ -2458,8 +2490,7 @@ impl App {
         let ctrl = mods.contains(gdk::ModifierType::CONTROL_MASK);
         let shift = mods.contains(gdk::ModifierType::SHIFT_MASK);
         let other = mods.intersects(gdk::ModifierType::ALT_MASK | gdk::ModifierType::SUPER_MASK);
-        let modifier_only = matches!(key, K::Shift_L | K::Shift_R | K::Control_L | K::Control_R | K::Alt_L | K::Alt_R | K::Super_L | K::Super_R | K::Caps_Lock);
-        if modifier_only {
+        if is_modifier(key) {
             return glib::Propagation::Proceed;
         }
         if self.confirm.borrow().is_some() {
@@ -5342,6 +5373,12 @@ fn kitty_plane_shows() -> Option<String> {
     None
 }
 
+/// Shift, Ctrl and the like, pressed by themselves.
+fn is_modifier(key: gdk::Key) -> bool {
+    use gdk::Key as K;
+    matches!(key, K::Shift_L | K::Shift_R | K::Control_L | K::Control_R | K::Alt_L | K::Alt_R | K::Super_L | K::Super_R | K::Caps_Lock)
+}
+
 /// The keys page: (the scrolled page, the grid that takes the keyboard).
 fn help_page() -> (gtk::Widget, gtk::Widget) {
     let rows: &[(&str, &str)] = &[
@@ -5353,7 +5390,7 @@ fn help_page() -> (gtk::Widget, gtk::Widget) {
         ("Home End  g G", "first / last"),
         ("← →", "fold / open a section (or click its heading)"),
         ("#", "SESSIONS"),
-        ("", "Active groups running sessions by project; a worktree sits under its repository."),
+        ("", "Running sessions are grouped by project; a worktree sits under its repository."),
         ("Enter / click", "on a project: open / close"),
         ("n", "on a project: new session there"),
         ("x", "close: off the list, conversation kept"),

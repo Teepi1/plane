@@ -156,7 +156,7 @@ of text: scroll it, select across messages and copy (Ctrl+C or right-click).
 - **Your messages** are tinted. **Claude's** are rendered markdown: headings, lists, code,
   tables and links. Everything fits the chat's width. A table too wide for it wraps long
   cells inside their columns; with no room for columns, each row is listed as "heading:
-  value" lines. Another width or text size (Ctrl + and Ctrl −) lays them out again.
+  value" lines, its first in bold. Another width or text size (Ctrl + and Ctrl −) lays them out again.
 - **Tool runs** fold into one line ("Ran 2 commands · edited 1 file", in red when one
   failed). Click it for each command or file and the start of its output.
 - **Links and file names** in Claude's text open on a click, as they do in the terminal.

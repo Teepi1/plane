@@ -56,19 +56,29 @@ enum TableLine {
 /// The narrowest a table's column gets; with less room its rows are listed instead.
 const MIN_COLUMN: usize = 10;
 
-/// How many columns a character takes in monospace text.
+/// How many columns a character takes in monospace text, on its own.
 fn char_cols(c: char) -> usize {
     match c as u32 {
-        0x300..=0x36f | 0x200b..=0x200f | 0x2060 | 0xfe00..=0xfe0f => 0,
+        0x300..=0x36f | 0x200b..=0x200f | 0x2060 | 0x20e3 | 0xfe00..=0xfe0f => 0,
         0x1100..=0x115f | 0x2e80..=0xa4cf | 0xac00..=0xd7a3 | 0xf900..=0xfaff | 0xfe30..=0xfe6f | 0xff00..=0xff60 | 0xffe0..=0xffe6 => 2,
-        0x231a..=0x231b | 0x23e9..=0x23f3 | 0x2705 | 0x274c | 0x274e | 0x2753..=0x2757 | 0x2795..=0x2797 | 0x2b1b..=0x2b1c | 0x2b50 | 0x2b55 => 2,
+        0x231a..=0x231b | 0x23e9..=0x23f3 | 0x25fd..=0x25fe | 0x2614..=0x2615 | 0x2648..=0x2653 | 0x267f | 0x2693 | 0x26a1 | 0x26aa..=0x26ab => 2,
+        0x26bd..=0x26be | 0x26c4..=0x26c5 | 0x26ce | 0x26d4 | 0x26ea | 0x26f2..=0x26f3 | 0x26f5 | 0x26fa | 0x26fd | 0x270a..=0x270b | 0x2728 => 2,
+        0x2705 | 0x274c | 0x274e | 0x2753..=0x2757 | 0x2795..=0x2797 | 0x2b1b..=0x2b1c | 0x2b50 | 0x2b55 => 2,
         0x1f300..=0x1faff | 0x20000..=0x3fffd => 2,
         _ => 1,
     }
 }
 
 fn text_cols(s: &str) -> usize {
-    s.chars().map(char_cols).sum()
+    let mut last = 0;
+    s.chars()
+        .map(|c| {
+            // U+FE0F turns a one-column sign (⚠) into a picture, two wide
+            let cols = if c == '\u{fe0f}' { usize::from(last == 1) } else { char_cols(c) };
+            last = if c == '\u{fe0f}' { 0 } else { cols };
+            cols
+        })
+        .sum()
 }
 
 /// `text` in lines at most `width` columns: between words, and inside one only when it's
@@ -89,11 +99,14 @@ fn wrap_cols(text: &str, width: usize) -> Vec<String> {
         if !line.is_empty() {
             lines.push(std::mem::take(&mut line));
         }
-        for c in word.chars() {
-            if text_cols(&line) + char_cols(c) > width {
+        let mut chars = word.chars().peekable();
+        while let Some(c) = chars.next() {
+            let mut sign = c.to_string();
+            sign.extend(chars.next_if_eq(&'\u{fe0f}')); // stays with the character it changes
+            if text_cols(&line) + text_cols(&sign) > width {
                 lines.push(std::mem::take(&mut line));
             }
-            line.push(c);
+            line.push_str(&sign);
         }
     }
     if !line.is_empty() || lines.is_empty() {
@@ -162,7 +175,7 @@ fn lay_table(rows: &[Vec<String>], room: usize) -> Vec<(TableLine, String)> {
 }
 
 /// A table too wide for columns: each row's first cell in bold, then its other cells, each
-/// after its column's heading.
+/// after its column's heading. An empty cell shows its heading alone.
 fn list_table(rows: &[Vec<String>], cols: usize, room: usize, cell: &dyn Fn(&[String], usize) -> String) -> Vec<(TableLine, String)> {
     let head = &rows[0];
     let mut out = vec![];
@@ -178,14 +191,16 @@ fn list_table(rows: &[Vec<String>], cols: usize, room: usize, cell: &dyn Fn(&[St
         }
         for c in 0..cols {
             let (name, value) = (cell(head, c), cell(row, c));
-            if value.is_empty() {
-                continue;
-            }
+            let text = match (name.is_empty(), value.is_empty()) {
+                (true, true) => continue,
+                (true, false) => value,
+                (false, true) => format!("{name}:"),
+                (false, false) => format!("{name}: {value}"),
+            };
             if c == 0 {
-                out.extend(wrap_cols(&value, room).into_iter().map(|l| (TableLine::Head, l)));
+                out.extend(wrap_cols(&text, room).into_iter().map(|l| (TableLine::Head, l)));
                 continue;
             }
-            let text = if name.is_empty() { value } else { format!("{name}: {value}") };
             out.extend(wrap_cols(&text, room.saturating_sub(2)).into_iter().map(|l| (TableLine::Row, format!("  {l}"))));
         }
     }
@@ -464,7 +479,7 @@ pub(super) struct ChatView {
     /// The items with a table in them, and the characters a line held when those were last
     /// laid out: another width or text size lays them out again.
     tables: RefCell<BTreeSet<usize>>,
-    table_cols: Cell<usize>,
+    table_cols: RefCell<HashMap<Vec<String>, usize>>,
     drew_table: Cell<bool>,
     /// Bumped by each change of width: only the last of a run lays the tables out.
     refit: Cell<u64>,
@@ -691,7 +706,7 @@ impl ChatView {
             terminal: Cell::new(false),
             width: Cell::new(0),
             tables: RefCell::new(BTreeSet::new()),
-            table_cols: Cell::new(0),
+            table_cols: RefCell::default(),
             drew_table: Cell::new(false),
             refit: Cell::new(0),
             stuck: Cell::new(true),
@@ -1138,17 +1153,20 @@ impl ChatView {
     }
 
     fn refit_tables(self: &Rc<Self>) {
-        let cols = self.table_columns(&[]);
-        if self.width.get() <= 0 || cols == self.table_cols.get() {
+        // a table in a list has less room than one that isn't, so each kind is asked
+        if self.width.get() <= 0 || self.table_cols.borrow().iter().all(|(base, cols)| self.table_columns(base) == *cols) {
             return;
         }
-        self.table_cols.set(cols);
+        self.table_cols.borrow_mut().clear();
         let first = self.first.get();
         let Some(n) = self.tables.borrow().range(first..first + self.items.borrow().len()).next().copied() else { return };
         // scrolled up, the line at the top stays there: its item, and how far into it
         let stuck = self.stuck.get();
-        let (top, _) = self.view.line_at_y(self.view.visible_rect().y());
-        let at = top.offset();
+        let seen = self.view.visible_rect();
+        let at = match self.view.iter_at_location(seen.x(), seen.y()) {
+            Some(i) => i.offset(),
+            None => self.view.line_at_y(seen.y()).0.offset(),
+        };
         let spans = self.item_spans();
         let place = spans.iter().rposition(|(a, _)| *a <= at).map(|k| (k, f64::from(at - spans[k].0) / f64::from((spans[k].1 - spans[k].0).max(1))));
         self.rerender_from(n);
@@ -1157,8 +1175,7 @@ impl ChatView {
             self.scroll_to_end();
         } else if let Some((k, part)) = place {
             if let Some((a, b)) = self.item_spans().get(k) {
-                let mut iter = self.buf.iter_at_offset(a + (f64::from(b - a) * part).round() as i32);
-                iter.set_line_offset(0);
+                let iter = self.buf.iter_at_offset(a + (f64::from(b - a) * part).round() as i32);
                 let mark = self.buf.create_mark(None, &iter, true);
                 self.view.scroll_to_mark(&mark, 0.0, true, 0.0, 0.0);
                 self.buf.delete_mark(&mark);
@@ -1633,6 +1650,12 @@ impl ChatView {
                             c.push(' ');
                         }
                     }
+                    // "<name>" without backticks is text, as it is outside a table
+                    Event::InlineHtml(t) => {
+                        if let Some(c) = rows.last_mut().and_then(|r| r.last_mut()) {
+                            c.push_str(t);
+                        }
+                    }
                     Event::End(TagEnd::Table) => {
                         let rows = table.take().unwrap_or_default();
                         line_start(&blocks);
@@ -1773,7 +1796,10 @@ impl ChatView {
     /// A table (monospace), laid out to fit the chat's width.
     fn put_table(&self, rows: &[Vec<String>], base: &[String]) {
         self.drew_table.set(true);
-        for (look, line) in lay_table(rows, self.table_columns(base)) {
+        let cols = self.table_columns(base);
+        // the first width stays until the next refit: an earlier table may still be at it
+        self.table_cols.borrow_mut().entry(base.to_vec()).or_insert(cols);
+        for (look, line) in lay_table(rows, cols) {
             let mut names: Vec<&str> = base.iter().map(String::as_str).collect();
             names.push("table");
             match look {
@@ -2643,7 +2669,7 @@ impl ChatView {
                 }
             }
             let said = if over.is_empty() { "ok".into() } else { over.join("\n") };
-            let _ = std::fs::write(out, format!("width {edge}, {} columns, scroll {}\n{said}\n", self.table_cols.get(), self.scroller.vadjustment().value() as i32));
+            let _ = std::fs::write(out, format!("width {edge}, {} columns, scroll {}\n{said}\n", self.table_columns(&[]), self.scroller.vadjustment().value() as i32));
         } else if let Some(y) = cmd.strip_prefix("scroll=").and_then(|y| y.parse().ok()) {
             self.scroller.vadjustment().set_value(y);
         } else if cmd == "top" {
@@ -2713,7 +2739,7 @@ mod tests {
     #[test]
     fn tables_fit_the_chat() {
         let many: Vec<Vec<String>> = (0..4).map(|r| (0..9).map(|c| format!("cell {r} {c} with words")).collect()).collect();
-        let odd = vec![vec!["日本語の見出し".to_owned(), "✅".to_owned()], vec!["a_very_long_identifier_without_any_space_in_it".to_owned()], vec![]];
+        let odd = vec![vec!["日本語の見出し".to_owned(), "✅ ⚠️⚠️⚠️⚠️⚠️".to_owned(), "Always empty".to_owned()], vec!["a_very_long_identifier_without_any_space_in_it".to_owned()], vec![]];
         for rows in [wide_table(), many, odd] {
             for room in 8..140 {
                 let lines = lay_table(&rows, room);
@@ -2727,7 +2753,7 @@ mod tests {
                     n
                 };
                 let shown = count(&mut lines.iter().flat_map(|(_, l)| l.chars()));
-                for (c, n) in count(&mut rows.iter().skip(1).flatten().flat_map(|c| c.chars())) {
+                for (c, n) in count(&mut rows.iter().flatten().flat_map(|c| c.chars())) {
                     assert!(shown.get(&c).copied().unwrap_or(0) >= n, "{c} lost at {room}");
                 }
             }
@@ -2754,6 +2780,8 @@ mod tests {
 
     #[test]
     fn cells_wrap_between_words() {
+        assert_eq!([text_cols("⚠️"), text_cols("⚠"), text_cols("⚡"), text_cols("✅")], [2, 1, 2, 2]);
+        assert_eq!(wrap_cols("a⚠️", 2), ["a", "⚠️"]);
         assert_eq!(wrap_cols("one two three", 7), ["one two", "three"]);
         assert_eq!(wrap_cols("abcdefgh ij", 4), ["abcd", "efgh", "ij"]);
         assert_eq!(wrap_cols("", 4), [""]);

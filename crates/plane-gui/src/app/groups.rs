@@ -91,7 +91,7 @@ impl App {
     }
 
     /// The small grey words after a row's name: the other folders a handoff is in, a
-    /// plugin's version and marketplace, and the project of a session listed outside Active.
+    /// plugin's version and marketplace, and the project of a session listed outside its project.
     pub(super) fn row_caption(&self, item: &Item) -> String {
         let o = &item.obj;
         match item.kind {
