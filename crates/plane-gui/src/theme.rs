@@ -63,7 +63,7 @@ progressbar.usage trough { margin: 0; min-height: 6px; background: alpha(@plane_
 progressbar.usage progress { margin: 0; min-width: 0; min-height: 6px; border-radius: 3px; background: @plane_ok; border: none; }
 progressbar.usage.warn progress { background: @plane_warn; }
 progressbar.usage.bad progress { background: @plane_bad; }
-scrolledwindow.list, list.sessions, scrolledwindow.details-frame { background: transparent; }
+scrolledwindow.list, list.sessions { background: transparent; }
 /* the list, as Claude's sidebar: plain rows with a rounded tint, grey headings with their
    arrow after the name, a status icon at the right */
 list.sessions row { padding: 0 10px; margin: 0 6px; min-height: 32px; border-radius: 8px; border-left: none; color: @plane_fg; font-size: 1.04em; }
@@ -198,9 +198,10 @@ list.sessions row:hover:not(.note), .files-page listview > row:hover { backgroun
 list.sessions row:selected:hover { background-color: alpha(@plane_fg, 0.12); }
 list.sessions row.pressed, .files-page listview > row.pressed, .files-page row .pressed { background-color: mix(@term_0, black, 0.3); box-shadow: none; }
 .more-above, .more-below { font-size: 0.85em; padding: 0 12px; }
-/* the selected row's details: a card at the foot of the list, like Claude's notices there */
-.details-frame { margin: 4px 8px 2px 8px; background: alpha(@plane_fg, 0.045); border-radius: 10px; }
-.details { padding: 8px 12px 6px 12px; min-height: 96px; }
+/* a row's details: its tooltip, or beside it with `i` */
+tooltip.background, popover.row-details > contents { background: @plane_bg_alt; color: @plane_fg; border: 1px solid alpha(@plane_fg, 0.14); border-radius: 10px; }
+popover.row-details > arrow { background: @plane_bg_alt; border: 1px solid alpha(@plane_fg, 0.14); }
+.details { padding: 4px 6px; }
 .details .name { font-weight: bold; }
 .sidebar-foot { padding: 6px 0 8px 0; border-top: 1px solid alpha(@plane_fg, 0.06); margin-top: 4px; }
 .message { padding: 2px 12px; min-height: 22px; }

@@ -1,4 +1,4 @@
-//! Active sessions grouped by project, as Claude's sidebar groups them: each git repository
+//! Running sessions grouped by project, as Claude's sidebar groups them: each git repository
 //! (a worktree under the repository it came from, any other folder as itself), the project
 //! used most recently first, each one folding like a section.
 
@@ -88,11 +88,6 @@ impl App {
             }
         }
         out
-    }
-
-    pub(super) fn repo_tooltip(&self, item: &Item) -> String {
-        let verb = if self.node_open(item) { "close" } else { "open" };
-        format!("{} · {} · click to {verb}", sval(&item.obj, "name"), self.repo_summary(&item.obj))
     }
 
     /// The small grey words after a row's name: the other folders a handoff is in, a

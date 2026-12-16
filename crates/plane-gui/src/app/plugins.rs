@@ -77,7 +77,7 @@ impl App {
         }
     }
 
-    /// The details panel for a plugin.
+    /// A plugin's details, for its row's tooltip.
     pub(super) fn plugin_details(&self, o: &Value) -> Vec<(String, &'static str, i32)> {
         let mut out = vec![];
         let on = truthy(pget(o, "enabled"));

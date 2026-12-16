@@ -23,7 +23,7 @@ use vte::prelude::*;
 
 use crate::editor::{self, Editor};
 use crate::store::{Snap, Store};
-use crate::text::{ago, esc, fmt_reset, now, short_needs, tilde};
+use crate::text::{ago, fmt_reset, now, short_needs, tilde};
 use crate::{icons, term, theme};
 use plane_core::files;
 use plane_core::folders::{self, Node};
@@ -85,7 +85,11 @@ impl Section {
             Section::Source => "push and pull",
         }
     }
-    /// Its name in `app.json`'s "collapsed" list (Sessions keeps its old name there).
+    /// Running sessions have no heading to fold them under: they always show.
+    fn has_heading(self) -> bool {
+        self != Section::Sessions
+    }
+    /// Its name in `app.json`'s "collapsed" list.
     fn key(self) -> String {
         format!("{self:?}")
     }
@@ -265,13 +269,10 @@ pub struct App {
     stack: gtk::Stack,
     scroller: gtk::ScrolledWindow,
     list: gtk::ListBox,
-    details: gtk::Box,
-    details_frame: gtk::ScrolledWindow,
     message: gtk::Label,
     confirm_bar: gtk::Box,
     confirm_q: gtk::Label,
     confirm_yes: gtk::Button,
-    hints: gtk::Label,
     right: gtk::Stack,
     notebook: gtk::Notebook,
     /// Over the open tab: its name, its ⋯ menu, the panel's button.
@@ -351,10 +352,13 @@ pub struct App {
     pending_key: RefCell<Option<String>>,
     press: RefCell<(String, f64)>,
     menu_item: RefCell<Option<Item>>,
-    /// What the list and the details panel last showed: a refresh that changes neither
-    /// (most of them) costs no layout.
+    /// What the list last showed: a refresh that doesn't change it (most of them) costs no
+    /// layout.
     shown_print: RefCell<String>,
-    shown_details: RefCell<String>,
+    /// The row details last built for the tooltip: moving the pointer along a row reuses them.
+    tip: RefCell<Option<(String, gtk::Box)>>,
+    /// The same details opened by `i`, and the key of the row they're for.
+    peek: RefCell<Option<(String, gtk::Popover)>>,
     scale: Rc<Cell<f64>>,
     colors: RefCell<HashMap<String, gdk::RGBA>>,
     provider: gtk::CssProvider,
@@ -369,6 +373,22 @@ fn label(text: &str, classes: &[&str]) -> gtk::Label {
         l.add_css_class(c);
     }
     l
+}
+
+/// A row's details as (text, style, most lines), for its tooltip.
+fn details_box(lines: Vec<(String, &'static str, i32)>) -> gtk::Box {
+    let b = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    b.add_css_class("details");
+    for (text, style, max) in lines {
+        let l = label(&text, &[if style.is_empty() { "dim" } else { style }]);
+        l.set_wrap(true);
+        l.set_wrap_mode(pango::WrapMode::WordChar);
+        l.set_max_width_chars(48);
+        l.set_lines(max);
+        l.set_ellipsize(pango::EllipsizeMode::End);
+        b.append(&l);
+    }
+    b
 }
 
 const TONES: [&str; 5] = ["ok", "warn", "bad", "accent", "dim"];
@@ -661,16 +681,6 @@ impl App {
         stack.add_named(&fpage, Some("files"));
         sidebar.append(&stack);
 
-        let details = gtk::Box::new(gtk::Orientation::Vertical, 1);
-        details.add_css_class("details");
-        // its full height when there's room; on a short screen it scrolls instead of making
-        // the window taller than the screen
-        let details_frame = gtk::ScrolledWindow::new();
-        details_frame.add_css_class("details-frame");
-        details_frame.set_hscrollbar_policy(gtk::PolicyType::Never);
-        details_frame.set_propagate_natural_height(true);
-        details_frame.set_child(Some(&details));
-        sidebar.append(&details_frame);
         let message = label("", &["message"]);
         message.set_wrap(true);
         message.set_wrap_mode(pango::WrapMode::WordChar);
@@ -694,10 +704,6 @@ impl App {
         confirm_bar.append(&buttons);
         confirm_bar.set_visible(false);
         sidebar.append(&confirm_bar);
-        let hints = label("", &["hints"]);
-        hints.set_ellipsize(pango::EllipsizeMode::End);
-        hints.set_visible(false); // the keys are under ? (top right), as Claude has no key line
-        sidebar.append(&hints);
         // at the bottom, where Claude shows your account: how much of your plan's limits is used
         let foot = gtk::Box::new(gtk::Orientation::Vertical, 0);
         foot.add_css_class("sidebar-foot");
@@ -809,13 +815,10 @@ impl App {
             stack,
             scroller,
             list,
-            details,
-            details_frame,
             message,
             confirm_bar,
             confirm_q,
             confirm_yes,
-            hints,
             right,
             notebook,
             head_title,
@@ -877,7 +880,8 @@ impl App {
             press: RefCell::new((String::new(), 0.0)),
             menu_item: RefCell::new(None),
             shown_print: RefCell::new(String::new()),
-            shown_details: RefCell::new(String::new()),
+            tip: RefCell::new(None),
+            peek: RefCell::new(None),
             scale: Rc::new(Cell::new(1.0)),
             colors: RefCell::new(theme::colors(&defines)),
             provider,
@@ -969,6 +973,11 @@ impl App {
                         page.insert_child_after(&list, Some(&bar));
                     }
                 }
+            } else if let Some((w, h)) = name.strip_prefix("size:").and_then(|s| s.split_once('x')) {
+                // the window another size, as dragging its edge does
+                if let (Ok(w), Ok(h)) = (w.parse(), h.parse()) {
+                    app.window.set_default_size(w, h);
+                }
             } else if let Some(cmd) = name.strip_prefix("chat:") {
                 if let Some(c) = app.current_tab().and_then(|t| t.chat.borrow().clone()) {
                     c.shot(cmd);
@@ -999,6 +1008,13 @@ impl App {
             } else if let Some(out) = name.strip_prefix("where-new:") {
                 // the middle of + New, in window pixels (for a real pointer to go to)
                 if let Some(b) = app.nav.new_btn.compute_bounds(&app.window) {
+                    let _ = std::fs::write(out, format!("{} {}\n", b.x() + b.width() / 2.0, b.y() + b.height() / 2.0));
+                }
+            } else if let Some(spec) = name.strip_prefix("where-row:") {
+                // where-row:KEY=OUTFILE: the middle of the first row whose key starts with KEY
+                let (key, out) = spec.split_once('=').unwrap_or((spec, "/dev/null"));
+                let mut rows = (0..).map_while(|i| app.list.row_at_index(i));
+                if let Some(b) = rows.find(|r| r.widget_name().starts_with(key)).and_then(|r| r.compute_bounds(&app.window)) {
                     let _ = std::fs::write(out, format!("{} {}\n", b.x() + b.width() / 2.0, b.y() + b.height() / 2.0));
                 }
             } else if let Some(p) = name.strip_prefix("touch:") {
@@ -1082,7 +1098,7 @@ impl App {
                     w.add_css_class("shot-hover"); // theme.rs copies the :hover rules to it
                 }
             } else if let Some(key) = gdk::Key::from_name(name) {
-                app.on_key(key, gdk::ModifierType::empty());
+                app.sidebar_key(key, gdk::ModifierType::empty());
             }
         }));
         app
@@ -1103,7 +1119,6 @@ impl App {
             if let Some(app) = weak.upgrade() {
                 if !app.syncing.get() {
                     app.auto_head.set(false);
-                    app.show_details();
                     // Files follows the session you pick (a folder picked by hand stays)
                     if let Some(i) = app.current().filter(|i| i.kind == Kind::Session && truthy(pget(&i.obj, "bg"))) {
                         app.follow(Follow::Session(py_str(pget(&i.obj, "id"))), false);
@@ -1159,6 +1174,9 @@ impl App {
         any_click.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak = Rc::downgrade(self);
         any_click.connect_pressed(move |_, _, _, _| {
+            if let Some(app) = weak.upgrade() {
+                app.close_peek();
+            }
             let weak = weak.clone();
             glib::idle_add_local_once(move || {
                 let Some(app) = weak.upgrade() else { return };
@@ -1184,6 +1202,17 @@ impl App {
             }
         });
         self.list.add_controller(click);
+
+        // resting on a row: its details, as a tooltip (the list's own, so it covers whole rows)
+        self.list.set_has_tooltip(true);
+        let weak = Rc::downgrade(self);
+        self.list.connect_query_tooltip(move |_, _, y, _, tip| weak.upgrade().is_some_and(|app| app.row_tip(y, tip)));
+        let weak = Rc::downgrade(self);
+        self.scroller.vadjustment().connect_value_changed(move |_| {
+            if let Some(app) = weak.upgrade() {
+                app.place_peek();
+            }
+        });
 
         // right click: the row's menu
         let menu_click = gtk::GestureClick::new();
@@ -1211,6 +1240,7 @@ impl App {
         focus.connect_leave(move |_| {
             if let Some(app) = weak.upgrade() {
                 app.focus_in.set(false);
+                app.close_peek();
                 app.cancel_confirm();
                 app.sync();
             }
@@ -1237,7 +1267,7 @@ impl App {
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak = Rc::downgrade(self);
         keys.connect_key_pressed(move |_, key, _, mods| match weak.upgrade() {
-            Some(app) => app.on_key(key, mods),
+            Some(app) => app.sidebar_key(key, mods),
             None => glib::Propagation::Proceed,
         });
         self.sidebar.add_controller(keys);
@@ -1353,7 +1383,6 @@ impl App {
         glib::timeout_add_seconds_local(15, move || {
             let Some(app) = weak.upgrade() else { return glib::ControlFlow::Break };
             app.show_usage(); // "resets in", "started 5m ago" move on
-            app.show_details();
             app.refresh_who(None); // "edited this 5m ago" too
             glib::ControlFlow::Continue
         });
@@ -1503,15 +1532,13 @@ impl App {
             items.push(Item { key, kind, section, sub, depth, obj });
         };
         let total = handoffs.len();
-        let mut running = 0;
         if view == View::Sessions {
             for r in lost {
                 push_at(Kind::Lost, Section::Lost, 1, 0, r);
             }
             let none_running = mine.is_empty() && standby.is_empty();
-            // Active: each project (git repository) folds like a section, its sessions under it
+            // running sessions: each project (git repository) folds like a section, its sessions under it
             for (root, members) in self.by_project(mine, standby) {
-                running += members.len();
                 let obj = self.project_obj(&root, &members);
                 let open = !self.collapsed.borrow().contains(&format!("Repo:{root}"));
                 push_at(Kind::Repo, Section::Sessions, 1, 0, obj);
@@ -1551,7 +1578,8 @@ impl App {
             }
         }
         // in Sessions, each section with rows gets a heading row; a folded section shows only
-        // its heading. Handoffs is a view of its own: the nav names it, so no heading.
+        // its heading. Running sessions get none: their projects are the headings, and nothing
+        // hides them all. Handoffs is a view of its own: the nav names it, so no heading.
         let collapsed = self.collapsed.borrow();
         let mut out = vec![];
         for sec in Section::ALL {
@@ -1559,14 +1587,11 @@ impl App {
             if rows.is_empty() {
                 continue;
             }
-            if view != View::Sessions {
+            if view != View::Sessions || !sec.has_heading() {
                 out.extend(rows);
                 continue;
             }
-            let count = match sec {
-                Section::Sessions => running,
-                _ => rows.iter().filter(|i| i.kind != Kind::Note).count(),
-            };
+            let count = rows.iter().filter(|i| i.kind != Kind::Note).count();
             let folded = collapsed.contains(&sec.key());
             out.push(Item { key: format!("Head:{sec:?}"), kind: Kind::Head, section: sec, sub: 0, depth: 0, obj: serde_json::json!({ "count": count, "folded": folded }) });
             if !folded {
@@ -1674,8 +1699,6 @@ impl App {
             name.set_hexpand(false);
             state.add_css_class("count");
             state.set_valign(gtk::Align::Center);
-            // what the section is, as its tooltip: the heading stays a plain word, as Claude's
-            row.set_tooltip_text(Some(item.section.caption()));
             caption.set_hexpand(true);
         }
         if matches!(item.kind, Kind::Project | Kind::Folder | Kind::Repo) {
@@ -1730,28 +1753,23 @@ impl App {
         set_tone(&r.state, stone);
         if item.kind == Kind::Head {
             r.state.set_visible(!state.is_empty()); // the count
-            r.name.set_tooltip_text(Some(if truthy(pget(&item.obj, "folded")) { "Click to show this section" } else { "Click to fold this section" }));
             return;
         }
         if item.kind == Kind::Repo {
             r.state.set_visible(true); // how many sessions are in it
-            r.name.set_tooltip_text(Some(&self.repo_tooltip(item)));
             return;
         }
         if matches!(item.kind, Kind::Project | Kind::Folder) {
             r.state.set_visible(true); // how many handoffs are in it
-            let n = num(pget(&item.obj, "count")) as usize;
-            r.name.set_tooltip_text(Some(&format!("{name} · {n} handoff{} · click to {}", if n == 1 { "" } else { "s" }, if self.node_open(item) { "close" } else { "open" })));
             return;
         }
         let caption = self.row_caption(item);
         r.caption.set_text(&caption);
         r.caption.set_visible(!caption.is_empty());
-        // the state in words: the icon's tooltip, the row's tooltip and the details panel (a
+        // the state in words is in the row's tooltip, and here for a screen reader (a
         // project in Source control shows it too: its branch and ↓ ↑ are the point of the row)
         r.state.set_visible(item.kind == Kind::Git);
-        r.glyph.set_tooltip_text((!state.is_empty()).then_some(state.as_str()));
-        r.name.set_tooltip_text(Some(&if state.is_empty() { name.clone() } else { format!("{name} · {state}") }));
+        r.row.update_property(&[gtk::accessible::Property::Description(&state)]);
         let shown = item.kind == Kind::Session && shown_id.is_some_and(|id| py_str(pget(&item.obj, "id")) == id);
         r.shown.set_text("");
         if shown { r.row.add_css_class("on-screen") } else { r.row.remove_css_class("on-screen") }
@@ -1809,8 +1827,8 @@ impl App {
         folders::write_tree(&self.env, &mut Fs::new(Mode::Real), &open);
     }
 
-    /// ← in a tree (handoffs, or Active's projects): close an open project or folder, or step
-    /// up to the row it's in. Anywhere else (and on a closed project) it folds the section.
+    /// ← in a tree (handoffs, or the running sessions' projects): close an open project or folder, or step
+    /// up to the row it's in. Anywhere else it folds the section, if it has a heading.
     fn tree_left(self: &Rc<Self>, item: &Item) {
         if matches!(item.kind, Kind::Project | Kind::Folder | Kind::Repo) && self.node_open(item) {
             self.toggle_node(item, Some(false));
@@ -1829,7 +1847,7 @@ impl App {
                 }
             }
         }
-        if self.view.get() == View::Sessions {
+        if self.view.get() == View::Sessions && item.section.has_heading() {
             self.fold_section(item.section, true);
         }
     }
@@ -1865,7 +1883,6 @@ impl App {
             *self.items.borrow_mut() = items; // fresh data behind the same rows, for actions
             self.show_attention();
             self.show_usage();
-            self.show_details();
             self.show_message();
             return;
         }
@@ -1936,8 +1953,8 @@ impl App {
         self.syncing.set(false);
         self.show_attention();
         self.show_usage();
-        self.show_details();
         self.show_message();
+        self.place_peek();
     }
 
     /// Select the selectable row at or nearest after `index` (or before, at the end).
@@ -2032,7 +2049,7 @@ impl App {
     }
 
     /// The header count buttons: select the next running session in `state` (after the
-    /// selected one, round to the first), opening the Sessions section if it's folded.
+    /// selected one, round to the first), opening its project if that's folded.
     fn select_next_in_state(self: &Rc<Self>, state: &str) {
         self.cancel_confirm();
         if self.stack.visible_child_name().as_deref() != Some("list") {
@@ -2040,9 +2057,6 @@ impl App {
         }
         if self.view.get() != View::Sessions {
             self.set_view(View::Sessions);
-        }
-        if self.collapsed.borrow().contains(&Section::Sessions.key()) {
-            self.toggle_collapsed(&Section::Sessions.key());
         }
         // a folded project hides its sessions: open the ones that have a session in `state`
         let hidden: Vec<String> = {
@@ -2153,7 +2167,7 @@ impl App {
         let mut out: Vec<(String, &'static str, i32)> = vec![];
         let (_, _, name, _, _, _) = self.row_look(item);
         if item.kind != Kind::Note {
-            out.push((name, "name", 2));
+            out.push((name.clone(), "name", 3));
         }
         let home = self.home.as_str();
         match item.kind {
@@ -2263,57 +2277,77 @@ impl App {
                     out.push((prompt, "", 5));
                 }
             }
-            Kind::Note => {}
+            Kind::Note => out.push((name, "", 3)),
         }
         out
     }
 
-    fn show_details(&self) {
-        let item = self.current();
-        let lines = item.as_ref().map(|i| self.detail_lines(i)).unwrap_or_default();
-        let print = format!("{:?}|{lines:?}", item.as_ref().map(|i| &i.key));
-        if *self.shown_details.borrow() == print {
-            return;
+    /// The pointer rests on a row: what it is, in full, as its tooltip. Worked out then, so
+    /// its times and states are current.
+    fn row_tip(&self, y: i32, tip: &gtk::Tooltip) -> bool {
+        let Some(row) = self.list.row_at_y(y) else { return false };
+        let Some(item) = self.item(&row.widget_name()) else { return false };
+        // already open from the keyboard: not twice
+        if self.peek.borrow().as_ref().is_some_and(|(k, _)| *k == item.key) {
+            return false;
         }
-        *self.shown_details.borrow_mut() = print;
-        while let Some(c) = self.details.first_child() {
-            self.details.remove(&c);
+        let lines = self.detail_lines(&item);
+        let print = format!("{}|{lines:?}", item.key);
+        let mut last = self.tip.borrow_mut();
+        if last.as_ref().is_none_or(|(p, _)| *p != print) {
+            *last = Some((print, details_box(lines)));
         }
-        for (text, style, max) in lines {
-            let l = label(&text, &[if style.is_empty() { "dim" } else { style }]);
-            l.set_wrap(true);
-            l.set_wrap_mode(pango::WrapMode::WordChar);
-            l.set_lines(max);
-            l.set_ellipsize(pango::EllipsizeMode::End);
-            self.details.append(&l);
+        tip.set_custom(last.as_ref().map(|(_, b)| b));
+        if let Some(b) = row.compute_bounds(&self.list) {
+            tip.set_tip_area(&gdk::Rectangle::new(b.x() as i32, b.y() as i32, b.width() as i32, b.height() as i32));
         }
-        self.show_hints(item.as_ref());
+        true
     }
 
-    fn show_hints(&self, item: Option<&Item>) {
-        let hint = match item.map(|i| (i.kind, &i.obj)) {
-            Some((Kind::Head, _)) => "←→ fold  n new  ? keys",
-            Some((Kind::Handoff, _)) => "v read  m folders  x discard  ? keys",
-            Some((Kind::Folder, _)) => "←→ close/open  F2 rename  ? keys",
-            Some((Kind::Project, _)) => "←→ close/open  n new  ? keys",
-            Some((Kind::Repo, _)) => "←→ close/open  n new here  ? keys",
-            Some((Kind::Plugin, o)) if truthy(pget(o, "enabled")) => "e disable  f files  r reread  ? keys",
-            Some((Kind::Plugin, _)) => "e enable  f files  r reread  ? keys",
-            Some((Kind::Git, o)) => scm::hint(o),
-            Some((Kind::Lost, _)) => "x close  n new  ? keys",
-            Some((Kind::Session, o)) if truthy(pget(o, "bg")) && truthy(pget(o, "stopped")) => "x close  f files  n new  ? keys",
-            Some((Kind::Session, o)) if truthy(pget(o, "bg")) => "x close  p pause  f files  ? keys",
-            Some((Kind::Session, _)) => "f files  n new  ? keys",
-            _ => "n new session  ? keys",
-        };
-        let markup: Vec<String> = hint
-            .split("  ")
-            .map(|pair| {
-                let (k, w) = pair.split_once(' ').unwrap_or((pair, ""));
-                format!("<b>{}</b> {}", esc(k), esc(w))
-            })
-            .collect();
-        self.hints.set_markup(&markup.join("   "));
+    /// `i`: the selected row's tooltip without a mouse, beside the list so the rows stay
+    /// readable. ↑ ↓ take it along; any other key or a click closes it.
+    fn open_peek(&self) {
+        self.close_peek();
+        let Some(item) = self.current() else { return };
+        let pop = gtk::Popover::new();
+        pop.add_css_class("row-details");
+        pop.set_autohide(false); // the keyboard stays in the list
+        pop.set_can_focus(false);
+        pop.set_position(gtk::PositionType::Right);
+        pop.set_child(Some(&details_box(self.detail_lines(&item))));
+        pop.set_parent(&self.sidebar); // not the list, as for the row's menu
+        pop.connect_closed(|p| {
+            let p = p.clone();
+            glib::idle_add_local_once(move || p.unparent());
+        });
+        *self.peek.borrow_mut() = Some((item.key, pop.clone()));
+        self.place_peek();
+        if self.peek.borrow().is_some() {
+            pop.popup();
+        }
+    }
+
+    fn close_peek(&self) -> bool {
+        let Some((_, pop)) = self.peek.borrow_mut().take() else { return false };
+        if pop.is_visible() {
+            pop.popdown();
+        } else {
+            pop.unparent();
+        }
+        true
+    }
+
+    /// Keeps the `i` details by their row as the list scrolls or changes, and closes them
+    /// when the row is gone or no longer the selected one.
+    fn place_peek(&self) {
+        let Some((key, pop)) = self.peek.borrow().clone() else { return };
+        let row = self.list.selected_row().filter(|r| r.widget_name() == key);
+        match row.and_then(|r| r.compute_bounds(&self.sidebar)) {
+            Some(b) => pop.set_pointing_to(Some(&gdk::Rectangle::new(b.x() as i32, b.y() as i32, b.width() as i32, b.height() as i32))),
+            None => {
+                self.close_peek();
+            }
+        }
     }
 
     fn say(&self, text: &str, tone: &'static str) {
@@ -2401,6 +2435,22 @@ impl App {
             *self.press.borrow_mut() = (String::new(), 0.0);
             self.activate(&item);
         }
+    }
+
+    /// A key in the sidebar: with the `i` details open, ↑ ↓ show the next row's and any
+    /// other key closes them (Esc and `i` do only that).
+    fn sidebar_key(self: &Rc<Self>, key: gdk::Key, mods: gdk::ModifierType) -> glib::Propagation {
+        use gdk::Key as K;
+        let peeking = self.close_peek();
+        if peeking && matches!(key, K::Escape | K::i) {
+            return glib::Propagation::Stop;
+        }
+        let done = self.on_key(key, mods);
+        let moves = matches!(key, K::Up | K::Down | K::KP_Up | K::KP_Down | K::k | K::j | K::Home | K::End | K::g | K::G);
+        if peeking && moves {
+            self.open_peek();
+        }
+        done
     }
 
     fn on_key(self: &Rc<Self>, key: gdk::Key, mods: gdk::ModifierType) -> glib::Propagation {
@@ -2496,6 +2546,7 @@ impl App {
                     self.activate(&item);
                 }
             }
+            K::i => self.open_peek(),
             K::slash => self.find_a_file(),
             K::t => self.toggle_panel(),
             K::Escape if self.view.get() != View::Sessions => self.set_view(View::Sessions),
@@ -5017,12 +5068,10 @@ impl App {
 
     // ------------------------------------------------------------------ pages
 
-    /// The help and new-session pages take the sidebar; the details and key hints are for
-    /// the list.
+    /// The list, help, new session or Files: one at a time in the sidebar.
     fn show_page(&self, name: &str) {
         self.stack.set_visible_child_name(name);
-        self.details_frame.set_visible(name == "list");
-        self.hints.set_visible(false);
+        self.close_peek();
         // the nav shows which view this is (New and Keys belong to the view you were on)
         self.switching.set(true);
         if name == "files" {
@@ -5299,6 +5348,7 @@ fn help_page() -> (gtk::Widget, gtk::Widget) {
         ("#", "ANY ROW"),
         ("Enter / click", "open it"),
         ("right-click", "all its actions"),
+        ("hover / i", "what it is: state, folder, prompt"),
         ("↑↓  j k", "move the selection"),
         ("Home End  g G", "first / last"),
         ("← →", "fold / open a section (or click its heading)"),
